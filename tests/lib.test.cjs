@@ -393,3 +393,112 @@ test("the pepper file is read whether the runtime hands back text or bytes", () 
   assert.equal(h.kioskReadFile("x"), "");
   global.$os = saved;
 });
+
+test("the PIN pepper comes from env, a custom file path, or beside pb_data", () => {
+  const savedOs = global.$os;
+  const savedApp = global.$app;
+  const savedPepper = globalThis.__kioskPepper;
+  try {
+    delete globalThis.__kioskPepper;
+    global.$app = { dataDir: () => "/srv/openroster/pb_data" };
+    global.$os = { getenv: (key) => (key === "OPENROSTER_PIN_PEPPER" ? "env-pepper" : "") };
+    assert.equal(h.kioskPepper(), "env-pepper");
+
+    delete globalThis.__kioskPepper;
+    global.$os = { getenv: (key) => (key === "OPENROSTER_PIN_PEPPER_FILE" ? "/etc/openroster/pepper" : "") };
+    assert.equal(h.kioskPepperPath(), "/etc/openroster/pepper");
+
+    global.$os = { getenv: () => "" };
+    assert.equal(h.kioskPepperPath(), "/srv/openroster/openroster_pin_pepper");
+  } finally {
+    global.$os = savedOs;
+    global.$app = savedApp;
+    globalThis.__kioskPepper = savedPepper;
+  }
+});
+
+test("a missing pepper file is created once, persists, and never fails open", () => {
+  const savedOs = global.$os;
+  const savedApp = global.$app;
+  const savedPepper = globalThis.__kioskPepper;
+  const files = new Map();
+  const locks = new Set();
+  const path = "/etc/openroster/pepper";
+  try {
+    delete globalThis.__kioskPepper;
+    global.$app = { dataDir: () => "/srv/openroster/pb_data" };
+    global.$os = {
+      getenv: (key) => (key === "OPENROSTER_PIN_PEPPER_FILE" ? path : ""),
+      readFile: (file) => {
+        if (!files.has(file)) throw new Error("no such file: " + file);
+        return files.get(file);
+      },
+      writeFile: (file, value) => { files.set(file, value); },
+      rename: (from, to) => {
+        if (!files.has(from)) throw new Error("missing temp file");
+        files.set(to, files.get(from));
+        files.delete(from);
+      },
+      mkdir: (dir) => {
+        if (locks.has(dir)) throw new Error("exists");
+        locks.add(dir);
+      },
+      remove: (file) => { locks.delete(file); files.delete(file); },
+    };
+
+    const pepper = h.kioskPepper();
+    assert.ok(pepper && pepper.length >= 16, "a pepper is generated");
+    assert.equal(files.get(path), pepper, "the pepper is written to the configured file");
+    assert.ok(!locks.has(path + ".lock"), "the init lock is released");
+
+    delete globalThis.__kioskPepper;
+    assert.equal(h.kioskPepper(), pepper, "a restart reads the same pepper back");
+
+    delete globalThis.__kioskPepper;
+    assert.throws(() => {
+      global.$os.getenv = () => "";
+      global.$app = { dataDir: () => "" };
+      h.kioskPepper();
+    }, /OPENROSTER_PIN_PEPPER|data directory/, "no env and no data dir fails closed");
+
+    delete globalThis.__kioskPepper;
+    global.$os.getenv = (key) => (key === "OPENROSTER_PIN_PEPPER_FILE" ? "/unwritable/pepper" : "");
+    global.$os.mkdir = () => { throw new Error("permission denied"); };
+    global.$os.readFile = () => "";
+    assert.throws(() => h.kioskPepper(), /lock|permission/, "an unusable pepper path fails closed");
+  } finally {
+    global.$os = savedOs;
+    global.$app = savedApp;
+    globalThis.__kioskPepper = savedPepper;
+  }
+});
+
+test("a concurrent pepper initialization does not overwrite the winner", () => {
+  const savedOs = global.$os;
+  const savedPepper = globalThis.__kioskPepper;
+  const files = new Map();
+  const locks = new Set(["/etc/openroster/pepper.lock"]);
+  try {
+    delete globalThis.__kioskPepper;
+    global.$os = {
+      getenv: (key) => (key === "OPENROSTER_PIN_PEPPER_FILE" ? "/etc/openroster/pepper" : ""),
+      readFile: (file) => {
+        if (!files.has(file)) throw new Error("no such file");
+        return files.get(file);
+      },
+      writeFile: () => { throw new Error("must not write while another request holds the lock"); },
+      mkdir: (dir) => {
+        if (locks.has(dir)) throw new Error("exists");
+        locks.add(dir);
+      },
+      remove: () => {},
+    };
+    assert.throws(() => h.kioskPepper(), /lock/, "the losing request fails closed");
+
+    files.set("/etc/openroster/pepper", "winner-pepper");
+    assert.equal(h.kioskPepper(), "winner-pepper", "once the winner writes, the loser reads it");
+  } finally {
+    global.$os = savedOs;
+    globalThis.__kioskPepper = savedPepper;
+  }
+});

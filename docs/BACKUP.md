@@ -24,6 +24,17 @@ docker compose start pocketbase
 
 The restore script moves the current `pb_data` aside before extracting.
 
+## Kiosk PIN pepper
+
+The kiosk PIN pepper is deliberately stored outside `pb_data` so database backups
+do not contain both the PIN hashes and their pepper. Back it up separately:
+
+- Local: `pb/openroster_pin_pepper` (or the path in `OPENROSTER_PIN_PEPPER_FILE`).
+- Docker: the `pb_pepper` volume (or `OPENROSTER_PIN_PEPPER`, if you set it).
+
+Restore the pepper alongside the database. Without it, existing employee kiosk
+PINs cannot be verified and managers must set new PINs.
+
 ## Hot backups
 
 PocketBase's dashboard (`/_/` → Settings → Backups) can create a consistent hot backup. Keep the dashboard private and copy the resulting archive off the host on a schedule.

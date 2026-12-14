@@ -1631,7 +1631,11 @@ routerAdd("POST", "/api/openroster/kiosk/punch", (e) => {
     return h.kioskLocked(e, "Too many wrong PINs. Try again in " + h.kioskLockLabel(employeeLock.retryAfter) + ".", employeeLock.retryAfter)
   }
 
-  const pepper = h.kioskPepper()
+  let pepper = ""
+  try { pepper = h.kioskPepper() } catch (err) {
+    console.log("kiosk: PIN pepper unavailable: " + err)
+    return e.json(503, { message: "Kiosk PIN verification is unavailable. Ask an administrator to configure OPENROSTER_PIN_PEPPER or the pepper file." })
+  }
   const verdict = h.kioskPinVerify(employee, pin, pepper)
   if (!verdict.ok) {
     h.kioskAuthEvent(e.app, "fail", { employee: employee.id, device: device.id, ip_hash: h.kioskIpHash(e) })
@@ -1709,7 +1713,11 @@ routerAdd("POST", "/api/openroster/kiosk/employee-pin", (e) => {
       hire_date: employee.getString("hire_date"),
     })
     if (weak) return h.bad(e, weak, 422)
-    const pepper = h.kioskPepper()
+    let pepper = ""
+    try { pepper = h.kioskPepper() } catch (err) {
+      console.log("kiosk: PIN pepper unavailable: " + err)
+      return e.json(503, { message: "Kiosk PIN storage is unavailable. Ask an administrator to configure OPENROSTER_PIN_PEPPER or the pepper file." })
+    }
     const key = h.kioskPinKey(pin, pepper)
     if (h.kioskPinKeyTaken(e.app, company.id, key, employee.id)) {
       return h.bad(e, "Another employee already uses that kiosk PIN. Choose a different one.", 422)

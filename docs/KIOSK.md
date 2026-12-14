@@ -22,12 +22,15 @@ blocked with an instruction to ask a manager.
 
 The server stores a salted, peppered, iterated hash (`v2$<rounds>$<salt>$<digest>`,
 HMAC-SHA-256, 2 000 rounds) and never the PIN. The pepper is kept out of the
-database: set `OPENROSTER_PIN_PEPPER` on the server, or let the server generate
-a file called `openroster_pin_pepper` next to `pb_data` on first use. Back that
-file up with the database but never inside it — a leaked database on its own
-cannot be brute-forced without it. Rows written before this change were a bare
-`sha256(pin)`; they keep working and are upgraded to the current format the next
-time the right PIN is entered.
+database and out of `pb_data`: set `OPENROSTER_PIN_PEPPER` on the server, or
+`OPENROSTER_PIN_PEPPER_FILE` to a persisted path, or let the server generate
+`openroster_pin_pepper` beside `pb_data` on first use. The Docker compose file
+uses a dedicated `pb_pepper` volume. Back the pepper up separately from the
+database — a leaked database on its own cannot be brute-forced without it, and
+losing the pepper makes existing PINs unverifiable. The server fails closed
+(PIN setup and punches return 503) when no pepper is available. Rows written
+before this change were a bare `sha256(pin)`; they keep working and are upgraded
+to the current format the next time the right PIN is entered.
 
 PINs are also policy-checked when set: repeated digits (`0000`), runs (`1234`),
 short patterns (`121212`) and the employee's own phone number or dates on file

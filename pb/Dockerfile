@@ -8,8 +8,8 @@ RUN apk add --no-cache ca-certificates unzip wget \
   && rm /tmp/pb.zip \
   && addgroup -S pocketbase \
   && adduser -S -G pocketbase pocketbase \
-  && mkdir -p /pb_data \
-  && chown -R pocketbase:pocketbase /pb_data
+  && mkdir -p /pb_data /pb_pepper \
+  && chown -R pocketbase:pocketbase /pb_data /pb_pepper
 WORKDIR /pb
 COPY pb_migrations ./pb_migrations
 COPY pb_hooks ./pb_hooks

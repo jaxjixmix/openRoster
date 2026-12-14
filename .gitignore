@@ -49,3 +49,8 @@ web/test-results/
 web/playwright-report/
 AGENTS.md
 pb/.test-drag-data/
+
+# Generated kiosk PIN pepper (never commit; keep out of pb_data backups)
+pb/openroster_pin_pepper
+pb/openroster_pin_pepper.lock
+pb/openroster_pin_pepper.tmp.*

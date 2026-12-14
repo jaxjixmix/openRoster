@@ -169,34 +169,72 @@ function kioskReadFile(path) {
   return String(value)
 }
 
-// The pepper never travels with the hash. Preference order: env var, a generated file in the
-// data directory, then no pepper (still salted and iterated, but log it loudly).
+// The pepper never travels with the hash or inside pb_data (which backups archive).
+// Preference order: env var, OPENROSTER_PIN_PEPPER_FILE, a generated file beside pb_data.
+// A missing or unusable pepper throws: PINs are never stored unpeppered.
+function kioskPepperPath() {
+  let custom = ""
+  try { if (typeof $os !== "undefined" && $os.getenv) custom = String($os.getenv("OPENROSTER_PIN_PEPPER_FILE") || "").trim() } catch (err) {}
+  if (custom) return custom
+  let dataDir = ""
+  try { dataDir = String($app.dataDir() || "").replace(/\/+$/, "") } catch (err) {}
+  if (!dataDir) return ""
+  const slash = dataDir.lastIndexOf("/")
+  const parent = slash > 0 ? dataDir.slice(0, slash) : "."
+  return parent + "/openroster_pin_pepper"
+}
+
+function kioskPepperRead(path) {
+  try { return kioskReadFile(path).trim() } catch (err) { return "" }
+}
+
+function kioskPepperFromFile(path) {
+  const existing = kioskPepperRead(path)
+  if (existing) return existing
+  // mkdir is atomic, so only one concurrent request can create the pepper; the rest read it.
+  const lockPath = path + ".lock"
+  let locked = false
+  try {
+    if (typeof $os === "undefined" || typeof $os.mkdir !== "function") throw new Error("$os.mkdir is unavailable")
+    $os.mkdir(lockPath, 0o700)
+    locked = true
+  } catch (err) {
+    const raced = kioskPepperRead(path)
+    if (raced) return raced
+    throw new Error("could not acquire the PIN pepper lock at " + lockPath + " (" + err + ")")
+  }
+  try {
+    const current = kioskPepperRead(path)
+    if (current) return current
+    const made = $security.randomString(48)
+    const temp = path + ".tmp." + $security.randomString(8)
+    try {
+      $os.writeFile(temp, made, 0o600)
+      if (typeof $os.rename === "function") $os.rename(temp, path)
+      else $os.writeFile(path, made, 0o600)
+    } catch (err) {
+      try { if (typeof $os.remove === "function") $os.remove(temp) } catch (cleanupErr) {}
+      throw err
+    }
+    const check = kioskPepperRead(path)
+    if (check !== made) throw new Error("the pepper file at " + path + " did not keep what was written")
+    console.log("kiosk: generated a PIN pepper at " + path + " — back it up separately from pb_data")
+    return made
+  } finally {
+    if (locked) { try { if (typeof $os.remove === "function") $os.remove(lockPath) } catch (err) {} }
+  }
+}
+
 function kioskPepper() {
   let fromEnv = ""
   try { if (typeof $os !== "undefined" && $os.getenv) fromEnv = String($os.getenv("OPENROSTER_PIN_PEPPER") || "").trim() } catch (err) {}
   if (fromEnv) return fromEnv
   if (typeof globalThis !== "undefined" && globalThis.__kioskPepper) return globalThis.__kioskPepper
-  let path = ""
-  try { path = String($app.dataDir() || "") + "/openroster_pin_pepper" } catch (err) { path = "" }
-  if (!path) {
-    console.log("kiosk: OPENROSTER_PIN_PEPPER is not set and the data directory is unknown; PIN hashes are salted but unpeppered")
-    return ""
-  }
-  let existing = ""
-  try { existing = kioskReadFile(path).trim() } catch (err) { existing = "" }
-  if (existing) { globalThis.__kioskPepper = existing; return existing }
-  try {
-    const made = $security.randomString(48)
-    $os.writeFile(path, made, 0o600)
-    const check = kioskReadFile(path).trim()
-    if (check !== made) throw new Error("the pepper file did not keep what was written")
-    globalThis.__kioskPepper = made
-    console.log("kiosk: generated a PIN pepper at " + path + " — back it up somewhere other than the database")
-    return made
-  } catch (err) {
-    console.log("kiosk: could not write the PIN pepper to " + path + " (" + err + "); set OPENROSTER_PIN_PEPPER instead — PIN hashes are salted but unpeppered until then")
-    return ""
-  }
+  const path = kioskPepperPath()
+  if (!path) throw new Error("OPENROSTER_PIN_PEPPER is not set and the data directory is unknown")
+  const pepper = kioskPepperFromFile(path)
+  globalThis.__kioskPepper = pepper
+  return pepper
 }
 
 function kioskPinChain(salt, pin, rounds, pepper) {
@@ -1124,6 +1162,7 @@ module.exports = {
   kioskPinKey: kioskPinKey,
   kioskPinKeyTaken: kioskPinKeyTaken,
   kioskPepper: kioskPepper,
+  kioskPepperPath: kioskPepperPath,
   kioskDigest: kioskDigest,
   kioskEqual: kioskEqual,
   kioskLockSeconds: kioskLockSeconds,
