@@ -38,7 +38,7 @@ OpenRoster borrows the *ideas* — Staffjoy's company/location/team/worker model
 
 ## Status
 
-OpenRoster is a **working public alpha**. Current release: **[v0.11.0-alpha](https://github.com/jaxjixmix/openRoster/releases/tag/v0.11.0-alpha)**. The repo is MIT and the delivery backlog is public:
+OpenRoster is a **working public alpha**. Current release: **[v0.12.0-alpha](https://github.com/jaxjixmix/openRoster/releases/tag/v0.12.0-alpha)**. The repo is MIT and the delivery backlog is public:
 
 - **Shipped:** data safety and transactions (#1), pay periods/clock/timezone (#2), self-service and scheduling depth (#3), operations/exports/polish (#4), public-repo bar (#5), environment config (#7), export-only payroll contract (#6).
 - **[#8 — demand forecasting](https://github.com/jaxjixmix/openRoster/issues/8)** — alpha covers/recommendation flow shipped; hour-level demand, CSV/POS import and draft-template conversion remain open.
@@ -220,11 +220,11 @@ OpenRoster is a complete workflow, not a compliance product.
 - **Single tenant.** One company per install. Multi-tenant isolation is not implemented.
 - **SQLite / PocketBase scale.** Excellent for a few hundred staff and modest concurrency; not a distributed enterprise system.
 - **Geofence is best-effort.** When the browser shares coordinates, clock-in rejects a punch outside the location radius. If permission is denied, the punch is accepted.
-- **No shift swaps, recurring shifts, copy-week, labor budgets, certifications, or push notifications yet.**
+- **Push notifications are not implemented.** Shift swaps, recurring shift templates, copy-week, labor budgets and certifications are supported.
 - **The manager override PIN is a UI lock, not an authentication boundary.** It unlocks the time-clock page for a supervisor; use a locked-down tablet and HTTPS. Employee kiosk PINs are a different thing: salted, peppered hashes with server-side lockouts.
 - **Email notifications require SMTP.** In-app notifications are built in; email is opt-in and needs PocketBase mail settings.
 - **No payroll tax engine or payment provider.** Pay stubs are printable, not filed.
-- **No translation/i18n.** Locale controls currency/date formatting; UI copy is English. Break punches, rounding and a kiosk PIN are supported.
+- **Partial i18n.** English and Spanish catalogs cover navigation, auth, time clock, schedule and more (#9); deeper pages still contain English strings and server-generated emails stay English-only.
 - **Locations share the company timezone in this alpha.** Per-location timezones are stored but not used for scheduling.
 - **Tests are not a full regression suite.** CI covers payroll math, dates, API, setup and browser smoke; deep scheduling/compliance scenarios are still thin.
 
