@@ -24,13 +24,13 @@ import {
   getDepartments,
   getHolidays,
   getKioskDevices,
-  getKioskPin,
+  getManagerKioskPin,
   getLocations,
   createKioskDevice,
   revokeKioskDevice,
   getPayRules,
   getPositions,
-  saveKioskPin,
+  saveManagerKioskPin,
   unlockKioskLock,
 } from "@/lib/data";
 import type { Certification, Department, Holiday, KioskDevice, Location, PayRule, Position, User } from "@/lib/types";
@@ -93,6 +93,7 @@ export default function SettingsPage() {
   });
   const [saving, setSaving] = useState(false);
   const [kioskPin, setKioskPin] = useState("");
+  const [kioskPinEnabled, setKioskPinEnabled] = useState(false);
   const [kioskSaving, setKioskSaving] = useState(false);
   const [kioskDevices, setKioskDevices] = useState<KioskDevice[]>([]);
   const [kioskDeviceName, setKioskDeviceName] = useState("Front desk tablet");
@@ -152,7 +153,7 @@ export default function SettingsPage() {
 
   useEffect(() => {
     if (!company) return;
-    getKioskPin(company.id).then((record) => setKioskPin(record?.pin || "")).catch(() => {});
+    getManagerKioskPin().then((status) => setKioskPinEnabled(!!status.enabled)).catch(() => {});
     setCompanyForm({
       name: company.name || "",
       legal_name: company.legal_name || "",
@@ -244,8 +245,10 @@ export default function SettingsPage() {
     if (!company) return;
     setKioskSaving(true);
     try {
-      await saveKioskPin(company.id, kioskPin);
-      toast(kioskPin.trim() ? "Kiosk PIN saved." : "Kiosk PIN removed.", "info");
+      const result = await saveManagerKioskPin(kioskPin);
+      setKioskPinEnabled(!!result.enabled);
+      setKioskPin("");
+      toast(result.enabled ? "Kiosk PIN saved." : "Kiosk PIN removed.", "info");
     } catch (err) {
       toast(errorMessage(err), "error");
     } finally {
@@ -411,14 +414,21 @@ export default function SettingsPage() {
                 <p className="text-sm font-semibold">Kiosk mode</p>
               </div>
               <p className="text-xs text-muted">
-                A PIN unlocks the shared time-clock tablet. It is a UI lock, not a security boundary; use a locked-down device and HTTPS. Employee kiosk PINs are salted, peppered and kept out of the database; three wrong tries pause the tablet and a manager unlocks it here.
+                A PIN unlocks the shared time-clock tablet. It is verified on the server and stored hashed, but it is still a UI lock, not a security boundary; use a locked-down device and HTTPS. Employee kiosk PINs are salted, peppered and kept out of the database; three wrong tries pause the tablet and a manager unlocks it here.
               </p>
               <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-end">
                 <div className="w-full max-w-xs">
                   <Label>Manager override PIN</Label>
-                  <Input value={kioskPin} onChange={(e) => setKioskPin(e.target.value)} placeholder="4–12 characters" maxLength={12} />
+                  <Input
+                    type="password"
+                    autoComplete="new-password"
+                    value={kioskPin}
+                    onChange={(e) => setKioskPin(e.target.value)}
+                    placeholder={kioskPinEnabled ? "Enter a new PIN to replace" : "4–12 characters"}
+                    maxLength={12}
+                  />
                 </div>
-                <Button variant="outline" onClick={saveKiosk} loading={kioskSaving}>
+                <Button variant="outline" onClick={saveKiosk} loading={kioskSaving} disabled={!kioskPin.trim() && !kioskPinEnabled}>
                   {kioskPin.trim() ? "Save PIN" : "Remove PIN"}
                 </Button>
               </div>

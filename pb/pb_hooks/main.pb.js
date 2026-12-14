@@ -1705,6 +1705,112 @@ routerAdd("POST", "/api/openroster/kiosk/punch", (e) => {
 })
 
 
+// Manager override PIN: hashed server-side, never returned to clients, and rate-limited.
+routerAdd("GET", "/api/openroster/kiosk/manager-pin", (e) => {
+  const h = require(`${__hooks}/lib.js`)
+  if (!h.isManager(e.auth)) return h.bad(e, "Manager access required.", 403)
+  const company = h.companyOf(e.app, e.auth)
+  if (!company) return h.bad(e, "Company not configured.", 404)
+  let row = null
+  try { row = e.app.findFirstRecordByFilter("kiosk_pins", "company = {:company}", { company: company.id }) } catch (err) { row = null }
+  const configured = !!(row && (row.getString("pin_hash") || row.getString("pin")))
+  let retryAfter = 0
+  const lockedUntil = row ? row.getString("locked_until") : ""
+  if (lockedUntil) {
+    const until = h.toMs(lockedUntil)
+    if (until > Date.now()) retryAfter = Math.ceil((until - Date.now()) / 1000)
+  }
+  return e.json(200, { enabled: configured, locked_until: lockedUntil, retry_after: retryAfter })
+}, $apis.requireAuth())
+
+routerAdd("POST", "/api/openroster/kiosk/manager-pin", (e) => {
+  const h = require(`${__hooks}/lib.js`)
+  if (!h.isManager(e.auth)) return h.bad(e, "Manager access required.", 403)
+  const company = h.companyOf(e.app, e.auth)
+  if (!company) return h.bad(e, "Company not configured.", 404)
+  const body = e.requestInfo().body || {}
+  const pin = String(body.pin || "").trim()
+  let row = null
+  try { row = e.app.findFirstRecordByFilter("kiosk_pins", "company = {:company}", { company: company.id }) } catch (err) { row = null }
+  if (!pin) {
+    if (row) e.app.delete(row)
+    h.audit(e.app, e.auth, "kiosk_pins", row ? row.id : "", "delete", "Removed manager kiosk PIN")
+    return e.json(200, { ok: true, enabled: false })
+  }
+  if (pin.length < 4 || pin.length > 12) return h.bad(e, "Manager kiosk PIN must be 4–12 characters.", 422)
+  let pepper = ""
+  try { pepper = h.kioskPepper() } catch (err) {
+    console.log("kiosk: PIN pepper unavailable: " + err)
+    return e.json(503, { message: "Kiosk PIN storage is unavailable. Ask an administrator to configure OPENROSTER_PIN_PEPPER or the pepper file." })
+  }
+  if (!row) {
+    row = new Record(e.app.findCollectionByNameOrId("kiosk_pins"))
+    row.set("company", company.id)
+  }
+  row.set("pin", "")
+  row.set("pin_hash", h.kioskHashPin(pin, pepper))
+  row.set("failed_attempts", 0)
+  row.set("locked_until", "")
+  row.set("enabled", true)
+  e.app.save(row)
+  h.audit(e.app, e.auth, "kiosk_pins", row.id, "update", "Set manager kiosk PIN")
+  return e.json(200, { ok: true, enabled: true })
+}, $apis.requireAuth())
+
+routerAdd("POST", "/api/openroster/kiosk/manager-pin/verify", (e) => {
+  const h = require(`${__hooks}/lib.js`)
+  if (!h.isManager(e.auth)) return h.bad(e, "Manager access required.", 403)
+  const company = h.companyOf(e.app, e.auth)
+  if (!company) return h.bad(e, "Company not configured.", 404)
+  let row = null
+  try { row = e.app.findFirstRecordByFilter("kiosk_pins", "company = {:company}", { company: company.id }) } catch (err) { row = null }
+  if (!row || (!row.getString("pin_hash") && !row.getString("pin"))) return e.json(200, { ok: true })
+  const now = Date.now()
+  const lockedUntil = row.getString("locked_until") ? h.toMs(row.getString("locked_until")) : 0
+  if (lockedUntil > now) {
+    const retryAfter = Math.ceil((lockedUntil - now) / 1000)
+    return e.json(429, { message: "Too many attempts. Try again in " + h.kioskLockLabel(retryAfter) + ".", data: { locked: true, retry_after: retryAfter } })
+  }
+  const body = e.requestInfo().body || {}
+  const pin = String(body.pin || "").trim()
+  let pepper = ""
+  try { pepper = h.kioskPepper() } catch (err) {
+    console.log("kiosk: PIN pepper unavailable: " + err)
+    return e.json(503, { message: "Kiosk PIN verification is unavailable. Ask an administrator to configure OPENROSTER_PIN_PEPPER or the pepper file." })
+  }
+  let ok = false
+  let needsUpgrade = false
+  const storedHash = row.getString("pin_hash")
+  if (storedHash) {
+    const verdict = h.kioskPinVerify({ getString: (key) => (key === "kiosk_pin_hash" ? storedHash : "") }, pin, pepper)
+    ok = verdict.ok
+    needsUpgrade = verdict.needsRehash
+  } else if (row.getString("pin")) {
+    ok = h.kioskEqual(row.getString("pin"), pin)
+    needsUpgrade = ok
+  }
+  if (!ok) {
+    const attempts = row.getFloat("failed_attempts") + 1
+    if (attempts >= 5) {
+      row.set("failed_attempts", 0)
+      row.set("locked_until", new Date(now + 60000).toISOString())
+      e.app.save(row)
+      return e.json(429, { message: "Too many attempts. Try again in 1 minute.", data: { locked: true, retry_after: 60 } })
+    }
+    row.set("failed_attempts", attempts)
+    e.app.save(row)
+    return e.json(401, { message: "Incorrect PIN.", data: { attempts_left: 5 - attempts, retry_after: 0 } })
+  }
+  if (needsUpgrade) {
+    row.set("pin", "")
+    row.set("pin_hash", h.kioskHashPin(pin, pepper))
+  }
+  row.set("failed_attempts", 0)
+  row.set("locked_until", "")
+  e.app.save(row)
+  return e.json(200, { ok: true })
+}, $apis.requireAuth())
+
 routerAdd("POST", "/api/openroster/kiosk/employee-pin", (e) => {
   const h = require(`${__hooks}/lib.js`)
   if (!h.isManager(e.auth)) return h.bad(e, "Manager access required.", 403)

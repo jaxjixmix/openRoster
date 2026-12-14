@@ -4,8 +4,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Clock3, Coffee, Download, Lock, LogIn, LogOut, MapPin, Pencil, Unlock, Users } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { pb } from "@/lib/pb";
-import { errorMessage, getEmployees, getKioskPin, getPunchesBetween, getShiftsBetween, getTimesheets } from "@/lib/data";
-import type { Employee, KioskPin, Punch, Shift, Timesheet } from "@/lib/types";
+import { errorMessage, getEmployees, getManagerKioskPin, verifyManagerKioskPin, getPunchesBetween, getShiftsBetween, getTimesheets } from "@/lib/data";
+import type { Employee, ManagerKioskPinStatus, Punch, Shift, Timesheet } from "@/lib/types";
 import {
   addDaysStr,
   dateInTz,
@@ -40,8 +40,9 @@ export default function TimeClockPage() {
   const [error, setError] = useState("");
   const [editingPunch, setEditingPunch] = useState<Punch | null>(null);
   const [punchForm, setPunchForm] = useState({ punched_at: "", type: "in", reason: "" });
-  const [kiosk, setKiosk] = useState<KioskPin | null>(null);
+  const [kiosk, setKiosk] = useState<ManagerKioskPinStatus | null>(null);
   const [kioskUnlocked, setKioskUnlocked] = useState(!isManager);
+  const [unlockBusy, setUnlockBusy] = useState(false);
   const [pinInput, setPinInput] = useState("");
   const [pinError, setPinError] = useState("");
 
@@ -79,24 +80,28 @@ export default function TimeClockPage() {
       setKioskUnlocked(true);
       return;
     }
-    getKioskPin(company.id)
-      .then((record) => {
-        setKiosk(record);
-        const unlocked = !record?.pin || sessionStorage.getItem(`openroster_kiosk_${company.id}`) === "1";
+    getManagerKioskPin()
+      .then((status) => {
+        setKiosk(status);
+        const unlocked = !status.enabled || sessionStorage.getItem(`openroster_kiosk_${company.id}`) === "1";
         setKioskUnlocked(unlocked);
       })
       .catch(() => setKioskUnlocked(true));
   }, [company, isManager]);
 
-  function unlockKiosk() {
-    if (!company || !kiosk?.pin) return;
-    if (pinInput.trim() === kiosk.pin) {
+  async function unlockKiosk() {
+    if (!company || !kiosk?.enabled || !pinInput.trim()) return;
+    setUnlockBusy(true);
+    try {
+      await verifyManagerKioskPin(pinInput);
       sessionStorage.setItem(`openroster_kiosk_${company.id}`, "1");
       setKioskUnlocked(true);
       setPinError("");
       setPinInput("");
-    } else {
-      setPinError("Incorrect PIN.");
+    } catch (err) {
+      setPinError(errorMessage(err));
+    } finally {
+      setUnlockBusy(false);
     }
   }
 
@@ -229,7 +234,7 @@ export default function TimeClockPage() {
                 </div>
                 <Users className="size-4 text-muted" />
               </div>
-              {kiosk?.pin && !kioskUnlocked ? (
+              {kiosk?.enabled && !kioskUnlocked ? (
                 <div className="mt-3 space-y-2">
                   <Label>Enter kiosk PIN</Label>
                   <div className="flex gap-2">
@@ -237,11 +242,11 @@ export default function TimeClockPage() {
                       type="password"
                       value={pinInput}
                       onChange={(e) => { setPinInput(e.target.value); setPinError(""); }}
-                      onKeyDown={(e) => { if (e.key === "Enter") unlockKiosk(); }}
+                      onKeyDown={(e) => { if (e.key === "Enter") void unlockKiosk(); }}
                       placeholder="••••"
                       maxLength={12}
                     />
-                    <Button onClick={unlockKiosk}><Unlock className="size-4" /> Unlock</Button>
+                    <Button onClick={() => void unlockKiosk()} loading={unlockBusy}><Unlock className="size-4" /> Unlock</Button>
                   </div>
                   {pinError && <p className="text-[11px] text-danger">{pinError}</p>}
                 </div>
@@ -261,9 +266,9 @@ export default function TimeClockPage() {
                   </Select>
                   <div className="mt-2 flex items-center justify-between">
                     <p className="text-[10px] text-muted">
-                      {kiosk?.pin ? "Kiosk unlocked for this session." : "No kiosk PIN configured. Set one in Settings."}
+                      {kiosk?.enabled ? "Kiosk unlocked for this session." : "No kiosk PIN configured. Set one in Settings."}
                     </p>
-                    {kiosk?.pin && (
+                    {kiosk?.enabled && (
                       <Button variant="ghost" size="sm" onClick={lockKiosk}>
                         <Lock className="size-3.5" /> Lock
                       </Button>

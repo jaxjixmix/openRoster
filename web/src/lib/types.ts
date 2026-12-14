@@ -260,10 +260,10 @@ export interface KioskDevice extends BaseRecord {
   location_name?: string;
 }
 
-export interface KioskPin extends BaseRecord {
-  company: string;
-  pin: string;
-  enabled?: boolean;
+export interface ManagerKioskPinStatus {
+  enabled: boolean;
+  locked_until?: string;
+  retry_after?: number;
 }
 
 export interface PayPeriod extends BaseRecord {
