@@ -1605,9 +1605,9 @@ routerAdd("POST", "/api/openroster/kiosk/punch", (e) => {
 
   // A tablet that is failing across employees is not a fat-finger: lock the device first.
   const deviceScope = { device: device.id }
-  const deviceLock = h.kioskLockState(e.app, deviceScope, h.KIOSK_DEVICE_FAIL_LIMIT, h.KIOSK_PIN_WINDOW_MS, h.KIOSK_DEVICE_LOCK_SECONDS)
-  if (deviceLock.retryAfter > 0) {
-    return h.kioskLocked(e, "This tablet is locked after too many wrong PINs. A manager can unlock it in Settings.", deviceLock.retryAfter)
+  const deviceLock = h.kioskDeviceLockState(e.app, device.id, h.KIOSK_DEVICE_FAIL_LIMIT, h.KIOSK_PIN_WINDOW_MS)
+  if (deviceLock.managerUnlock || deviceLock.retryAfter > 0) {
+    return h.kioskLocked(e, "This tablet is locked after too many wrong PINs. A manager can unlock it in Settings.", deviceLock.retryAfter, { manager_unlock: deviceLock.managerUnlock })
   }
 
   let employee = null
@@ -1624,9 +1624,10 @@ routerAdd("POST", "/api/openroster/kiosk/punch", (e) => {
   if (!pin) return h.bad(e, offline ? "This queued punch has no PIN, so it cannot be verified. Ask a manager to help." : "Enter your PIN.", 422)
 
   const recent = e.app.findRecordsByFilter("punches", "employee = {:employee}", "-punched_at", 1, 0, { employee: employee.id })
-  const lastPunchMs = recent.length ? h.toMs(recent[0].getString("punched_at")) : 0
   const employeeScope = { employee: employee.id }
-  const employeeLock = h.kioskLockState(e.app, employeeScope, h.KIOSK_EMPLOYEE_FAIL_LIMIT, h.KIOSK_PIN_WINDOW_MS, 0, lastPunchMs)
+  // Authentication time, not punch time: a device reset clears the tablet's employee locks.
+  const employeeResetMs = Math.max(h.kioskLastResetAt(e.app, employeeScope), h.kioskLastResetAt(e.app, deviceScope))
+  const employeeLock = h.kioskLockState(e.app, employeeScope, h.KIOSK_EMPLOYEE_FAIL_LIMIT, h.KIOSK_PIN_WINDOW_MS, 0, employeeResetMs)
   if (employeeLock.retryAfter > 0) {
     return h.kioskLocked(e, "Too many wrong PINs. Try again in " + h.kioskLockLabel(employeeLock.retryAfter) + ".", employeeLock.retryAfter)
   }
@@ -1639,18 +1640,26 @@ routerAdd("POST", "/api/openroster/kiosk/punch", (e) => {
   const verdict = h.kioskPinVerify(employee, pin, pepper)
   if (!verdict.ok) {
     h.kioskAuthEvent(e.app, "fail", { employee: employee.id, device: device.id, ip_hash: h.kioskIpHash(e) })
-    const after = h.kioskLockState(e.app, employeeScope, h.KIOSK_EMPLOYEE_FAIL_LIMIT, h.KIOSK_PIN_WINDOW_MS, 0, lastPunchMs)
-    const deviceAfter = h.kioskLockState(e.app, deviceScope, h.KIOSK_DEVICE_FAIL_LIMIT, h.KIOSK_PIN_WINDOW_MS, h.KIOSK_DEVICE_LOCK_SECONDS)
+    const after = h.kioskLockState(e.app, employeeScope, h.KIOSK_EMPLOYEE_FAIL_LIMIT, h.KIOSK_PIN_WINDOW_MS, 0, employeeResetMs)
+    const deviceAfter = h.kioskDeviceLockState(e.app, device.id, h.KIOSK_DEVICE_FAIL_LIMIT, h.KIOSK_PIN_WINDOW_MS)
     const front = employee.getString("first_name") + " " + employee.getString("last_name") + " at " + location.getString("name")
-    if (after.retryAfter > 0 || deviceAfter.retryAfter > 0) {
+    if (after.retryAfter > 0 || deviceAfter.managerUnlock) {
       h.notifyManagersOnce(e.app, "system", "Kiosk PIN locked out", "Repeated wrong PINs for " + front + ". The kiosk is paused until the lockout expires or a manager unlocks it in Settings.", "/settings")
-      return h.kioskLocked(e, "Too many wrong PINs. Try again in " + h.kioskLockLabel(Math.max(after.retryAfter, deviceAfter.retryAfter)) + ", or ask a manager to unlock this kiosk.", Math.max(after.retryAfter, deviceAfter.retryAfter))
+      const wait = after.retryAfter
+      const message = deviceAfter.managerUnlock
+        ? "This tablet is locked after too many wrong PINs. A manager can unlock it in Settings."
+        : "Too many wrong PINs. Try again in " + h.kioskLockLabel(wait) + ", or ask a manager to unlock this kiosk."
+      // This request failed PIN verification, unlike a pre-verification lockout, so the
+      // tablet can drop the queued entry instead of retrying the bad PIN forever.
+      return h.kioskLocked(e, message, wait, { pin_rejected: true, manager_unlock: deviceAfter.managerUnlock })
     }
     if (after.attemptsLeft <= 1) {
       h.notifyManagersOnce(e.app, "system", "Kiosk PIN warning", "Someone keeps entering the wrong kiosk PIN for " + front + ".", "/settings")
     }
-    return e.json(401, { message: "Incorrect PIN.", data: { attempts_left: after.attemptsLeft, retry_after: 0 } })
+    return e.json(401, { message: "Incorrect PIN.", data: { pin_rejected: true, attempts_left: after.attemptsLeft, retry_after: 0 } })
   }
+  // A successful server-side PIN check clears the employee's failure count by event time.
+  h.kioskAuthEvent(e.app, "reset", { employee: employee.id, note: "PIN verified" })
   if (verdict.needsRehash) {
     // Legacy sha256 rows (and shorter chains) are upgraded the moment the right PIN is typed.
     const key = h.kioskPinKey(pin, pepper)
@@ -1719,7 +1728,7 @@ routerAdd("POST", "/api/openroster/kiosk/employee-pin", (e) => {
       return e.json(503, { message: "Kiosk PIN storage is unavailable. Ask an administrator to configure OPENROSTER_PIN_PEPPER or the pepper file." })
     }
     const key = h.kioskPinKey(pin, pepper)
-    if (h.kioskPinKeyTaken(e.app, company.id, key, employee.id)) {
+    if (h.kioskPinKeyTaken(e.app, company.id, key, employee.id) || h.kioskPinTakenByLegacy(e.app, company.id, pin, employee.id, pepper)) {
       return h.bad(e, "Another employee already uses that kiosk PIN. Choose a different one.", 422)
     }
     employee.set("kiosk_pin_hash", h.kioskHashPin(pin, pepper))

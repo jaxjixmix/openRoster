@@ -129,6 +129,8 @@ const KIOSK_PAIR_WINDOW_MS = 10 * 60 * 1000
 const KIOSK_EMPLOYEE_FAIL_LIMIT = 3
 const KIOSK_DEVICE_FAIL_LIMIT = 20
 const KIOSK_PAIR_FAIL_LIMIT = 10
+// Fetch enough rows to score every lockout tier, not just the first threshold.
+const KIOSK_LOCK_QUERY_LIMIT = 200
 // seconds of lockout by consecutive failure count (index 0 = no failures yet)
 const KIOSK_LOCK_STEPS = [0, 0, 0, 10, 30, 300, 900, 1800]
 const KIOSK_DEVICE_LOCK_SECONDS = 900
@@ -276,6 +278,21 @@ function kioskPinKeyTaken(app, companyId, key, ignoreEmployeeId) {
   try { return app.findRecordsByFilter("employees", filter, "", 1, 0, params).length > 0 } catch (err) { return false }
 }
 
+// Legacy rows have no kiosk_pin_key until their owner punches successfully, so the unique
+// fingerprint cannot see them. Verify the candidate PIN against those keyless hashes too.
+function kioskPinTakenByLegacy(app, companyId, pin, ignoreEmployeeId, pepper) {
+  if (!companyId || !pin) return false
+  const filter = "company = {:company} && kiosk_pin_hash != '' && kiosk_pin_key = ''" + (ignoreEmployeeId ? " && id != {:ignore}" : "")
+  const params = { company: companyId }
+  if (ignoreEmployeeId) params.ignore = ignoreEmployeeId
+  let rows = []
+  try { rows = app.findRecordsByFilter("employees", filter, "", 500, 0, params) } catch (err) { rows = [] }
+  for (let i = 0; i < rows.length; i++) {
+    if (kioskPinVerify(rows[i], pin, pepper).ok) return true
+  }
+  return false
+}
+
 function kioskPinVerify(employee, pin, pepper) {
   const parsed = kioskPinParse(employee.getString("kiosk_pin_hash"))
   if (!parsed) return { ok: false, needsRehash: false, legacy: false }
@@ -383,11 +400,24 @@ function kioskFailWindow(app, filter, windowMs, limit) {
   return rows
 }
 
+function kioskFailuresSince(app, filter, sinceMs, limit) {
+  const clauses = ["kind = {:kind}"]
+  const params = { kind: "fail" }
+  if (sinceMs > 0) { clauses.push("at >= {:since}"); params.since = kioskTimestamp(sinceMs) }
+  if (filter.employee) { clauses.push("employee = {:employee}"); params.employee = filter.employee }
+  if (filter.device) { clauses.push("device = {:device}"); params.device = filter.device }
+  if (filter.ip_hash) { clauses.push("ip_hash = {:ip_hash}"); params.ip_hash = filter.ip_hash }
+  let rows = []
+  try { rows = app.findRecordsByFilter("kiosk_auth_events", clauses.join(" && "), "-at", limit, 0, params) } catch (err) { rows = [] }
+  return rows
+}
+
 function kioskLastResetAt(app, filter) {
   const clauses = ["kind = {:kind}"]
   const params = { kind: "reset" }
   if (filter.employee) { clauses.push("employee = {:employee}"); params.employee = filter.employee }
   if (filter.device) { clauses.push("device = {:device}"); params.device = filter.device }
+  if (filter.ip_hash) { clauses.push("ip_hash = {:ip_hash}"); params.ip_hash = filter.ip_hash }
   try {
     const rows = app.findRecordsByFilter("kiosk_auth_events", clauses.join(" && "), "-at", 1, 0, params)
     return rows.length ? toMs(rows[0].getString("at")) : 0
@@ -397,19 +427,45 @@ function kioskLastResetAt(app, filter) {
 // { fails, lockedUntil, retryAfter, attemptsLeft } — derived from the attempt trail, so a
 // manager reset (a `reset` event) clears it without touching counters and nothing goes stale.
 function kioskLockState(app, filter, limit, windowMs, lockSeconds, sinceMs) {
-  const rows = kioskFailWindow(app, filter, windowMs, limit)
+  const rows = kioskFailWindow(app, filter, windowMs, Math.max(limit || 0, KIOSK_LOCK_QUERY_LIMIT))
   const resetAt = Math.max(kioskLastResetAt(app, filter), Number(sinceMs) || 0)
-  const fails = rows.filter((row) => toMs(row.getString("at")) > resetAt).length
-  const newest = rows.length ? toMs(rows[0].getString("at")) : 0
+  const relevant = rows.filter((row) => toMs(row.getString("at")) > resetAt)
+  const fails = relevant.length
+  const newest = relevant.length ? toMs(relevant[0].getString("at")) : 0
   const lockFor = fails >= limit ? (lockSeconds || kioskLockSeconds(fails)) : 0
   const lockedUntil = lockFor ? newest + lockFor * 1000 : 0
   const retryAfter = lockedUntil > Date.now() ? Math.ceil((lockedUntil - Date.now()) / 1000) : 0
-  return { fails: fails, lockedUntil: lockedUntil, retryAfter: retryAfter, attemptsLeft: Math.max(0, limit - fails) }
+  return { fails: fails, lockedUntil: lockedUntil, retryAfter: retryAfter, attemptsLeft: Math.max(0, limit - fails), managerUnlock: false }
 }
 
-function kioskLocked(e, message, retryAfter) {
-  const seconds = Math.max(1, Math.round(retryAfter || 0))
-  return e.json(429, { message: message, data: { locked: true, retry_after: seconds } })
+// A tablet lock is triggered by `limit` failures inside `windowMs`, then persists until a
+// device-scoped manager reset even after the window has rolled past the failures.
+function kioskDeviceLockState(app, deviceId, limit, windowMs) {
+  const filter = { device: deviceId }
+  const resetAt = kioskLastResetAt(app, filter)
+  const rows = kioskFailuresSince(app, filter, resetAt, 1000)
+  const times = rows
+    .map((row) => toMs(row.getString("at")))
+    .filter((time) => !isNaN(time) && time > resetAt)
+    .sort((a, b) => a - b)
+  let triggered = false
+  for (let i = 0; i < times.length; i++) {
+    let j = i
+    while (j < times.length && times[j] - times[i] <= windowMs) j++
+    if (j - i >= limit) { triggered = true; break }
+  }
+  if (triggered) {
+    return { fails: limit, lockedUntil: 0, retryAfter: 0, attemptsLeft: 0, managerUnlock: true }
+  }
+  const recent = times.filter((time) => time >= Date.now() - windowMs).length
+  return { fails: recent, lockedUntil: 0, retryAfter: 0, attemptsLeft: Math.max(0, limit - recent), managerUnlock: false }
+}
+
+function kioskLocked(e, message, retryAfter, extra) {
+  const seconds = Math.max(0, Math.round(retryAfter || 0))
+  const data = { locked: true, retry_after: seconds }
+  if (extra) Object.keys(extra).forEach((key) => { data[key] = extra[key] })
+  return e.json(429, { message: message, data: data })
 }
 
 function shiftDate(record) {
@@ -1161,6 +1217,7 @@ module.exports = {
   kioskPinIsWeak: kioskPinIsWeak,
   kioskPinKey: kioskPinKey,
   kioskPinKeyTaken: kioskPinKeyTaken,
+  kioskPinTakenByLegacy: kioskPinTakenByLegacy,
   kioskPepper: kioskPepper,
   kioskPepperPath: kioskPepperPath,
   kioskDigest: kioskDigest,
@@ -1170,6 +1227,8 @@ module.exports = {
   kioskReadFile: kioskReadFile,
   kioskLockLabel: kioskLockLabel,
   kioskLockState: kioskLockState,
+  kioskDeviceLockState: kioskDeviceLockState,
+  kioskLastResetAt: kioskLastResetAt,
   kioskAuthEvent: kioskAuthEvent,
   kioskIpHash: kioskIpHash,
   kioskLocked: kioskLocked,

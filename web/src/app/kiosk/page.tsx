@@ -45,15 +45,22 @@ interface KioskErrorPayload {
   retry_after?: number;
   attempts_left?: number;
   locked?: boolean;
+  pin_rejected?: boolean;
+  manager_unlock?: boolean;
 }
 
 // PocketBase's errors carry the server body in `.data` (and the raw body in `.response`,
-// depending on the SDK version), so read both before falling back to the generic message.
+// depending on the SDK version), with custom fields nested under `.data`. Read both
+// before falling back to the generic message.
 function errorPayload(err: unknown): KioskErrorPayload {
   const source = err as { data?: unknown; response?: unknown } | null;
   const merged: Record<string, unknown> = {};
   for (const candidate of [source?.response, source?.data]) {
-    if (candidate && typeof candidate === "object") Object.assign(merged, candidate as Record<string, unknown>);
+    if (candidate && typeof candidate === "object") {
+      Object.assign(merged, candidate as Record<string, unknown>);
+      const nested = (candidate as { data?: unknown }).data;
+      if (nested && typeof nested === "object") Object.assign(merged, nested as Record<string, unknown>);
+    }
   }
   return merged as KioskErrorPayload;
 }
@@ -80,10 +87,14 @@ export default function KioskPage() {
   const [queued, setQueued] = useState(0);
   const [search, setSearch] = useState("");
   const [lockLeft, setLockLeft] = useState(0);
+  const [managerLocked, setManagerLocked] = useState(false);
   const [shake, setShake] = useState(0);
   const [rejected, setRejected] = useState(0);
   const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const syncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const syncQueueRef = useRef<() => Promise<void>>(async () => {});
   const audio = useRef<AudioContext | null>(null);
+  const locked = lockLeft > 0 || managerLocked;
 
   // The tablet is tapped with a thumb, usually without looking: every key answers with a
   // short haptic where the platform has one and a click where it does not (iPad Safari).
@@ -109,13 +120,13 @@ export default function KioskPage() {
   }
 
   function pressDigit(digit: string) {
-    if (lockLeft > 0) return;
+    if (locked) return;
     tapFeedback();
     setPin((value) => (value + digit).slice(0, PIN_MAX));
   }
 
   function pressBackspace() {
-    if (lockLeft > 0) return;
+    if (locked) return;
     tapFeedback();
     setPin((value) => value.slice(0, -1));
   }
@@ -156,16 +167,22 @@ export default function KioskPage() {
     return () => clearInterval(timer);
   }, []);
 
-  const locked = lockLeft > 0;
-
   useEffect(() => {
-    if (!locked) return;
+    if (lockLeft <= 0) return;
     const timer = setInterval(() => setLockLeft((value) => (value <= 1 ? 0 : value - 1)), 1000);
     return () => clearInterval(timer);
-  }, [locked]);
+  }, [lockLeft]);
 
   const syncQueue = useCallback(async () => {
     if (!token) return;
+    if (syncTimer.current) { clearTimeout(syncTimer.current); syncTimer.current = null; }
+    const scheduleRetry = (seconds: number) => {
+      if (syncTimer.current) clearTimeout(syncTimer.current);
+      syncTimer.current = setTimeout(() => {
+        syncTimer.current = null;
+        void syncQueueRef.current();
+      }, Math.max(1, seconds) * 1000);
+    };
     const pending = getKioskQueue();
     let synced = 0;
     let refused = 0;
@@ -187,11 +204,31 @@ export default function KioskPage() {
         synced++;
       } catch (err) {
         const status = errorStatus(err);
-        // A wrong or missing PIN will never succeed on retry: drop it and count it so the
-        // board can ask for help instead of retrying in silence. A lockout (429) is a wait.
-        if (status === 400 || status === 401 || status === 409 || status === 422 || status === 403) {
+        const payload = errorPayload(err);
+        const pinRejected = payload.pin_rejected === true;
+        const retryAfter = Math.max(1, Math.round(Number(payload.retry_after) || 0));
+        if (status === 429) {
+          if (payload.manager_unlock) {
+            setError(payload.message || "This tablet is locked. A manager can unlock it in Settings.");
+          } else if (pinRejected) {
+            // This entry's PIN failed and triggered the lock: drop it, then wait out the
+            // cooldown before processing the entries behind it.
+            removeKioskPunch(item.id);
+            refused++;
+            scheduleRetry(retryAfter);
+          } else {
+            scheduleRetry(retryAfter);
+          }
+          break;
+        }
+        // A rejected PIN or a malformed/permanently invalid punch will never succeed on retry.
+        if (pinRejected || status === 400 || status === 409 || status === 422 || status === 403) {
           removeKioskPunch(item.id);
           refused++;
+        } else if (status === 401) {
+          // Tablet token invalid or revoked: keep the queue, surface the pairing state.
+          void load();
+          break;
         } else {
           break;
         }
@@ -204,6 +241,14 @@ export default function KioskPage() {
     }
     if (synced) await load();
   }, [token, load]);
+
+  useEffect(() => {
+    syncQueueRef.current = syncQueue;
+  }, [syncQueue]);
+
+  useEffect(() => () => {
+    if (syncTimer.current) clearTimeout(syncTimer.current);
+  }, []);
 
   useEffect(() => {
     setQueued(getKioskQueue().length);
@@ -243,6 +288,7 @@ export default function KioskPage() {
     setAction(null);
     setPin("");
     setNotice("");
+    setManagerLocked(false);
   }, []);
 
   useEffect(() => {
@@ -299,6 +345,7 @@ export default function KioskPage() {
     setError("");
     setNotice("");
     setLockLeft(0);
+    setManagerLocked(false);
   }
 
   function actionLabel(value: PunchAction) {
@@ -350,7 +397,8 @@ export default function KioskPage() {
       const payload = errorPayload(err);
       const retryAfter = Math.max(0, Math.round(Number(payload.retry_after) || 0));
       if (status === 429 || retryAfter > 0) {
-        setLockLeft(retryAfter || 30);
+        if (payload.manager_unlock) setManagerLocked(true);
+        else setLockLeft(retryAfter || 30);
         setError(payload.message || "Too many wrong PINs. Wait for the cooldown or ask a manager to unlock this kiosk.");
       } else if (status === 401) {
         setError(payload.message || "Incorrect PIN. Try again.");
@@ -569,7 +617,9 @@ export default function KioskPage() {
                   </div>
                   {locked ? (
                     <p className="mt-4 rounded-xl border border-[#e8d4a8] bg-[#fbf4e4] px-4 py-3 text-center text-xs font-medium text-[#6b5218]" role="alert">
-                      Too many wrong PINs. This kiosk is paused for {lockLeft}s. A manager can unlock it in Settings.
+                      {managerLocked
+                        ? "Too many wrong PINs. This tablet is locked until a manager unlocks it in Settings."
+                        : `Too many wrong PINs. This kiosk is paused for ${lockLeft}s. A manager can unlock it in Settings.`}
                     </p>
                   ) : error ? (
                     <p className="mt-4 rounded-xl border border-[#eccac4] bg-[#f9eeec] px-4 py-3 text-center text-xs font-medium text-[#8e342b]" role="alert">{error}</p>

@@ -49,6 +49,7 @@ migrate((app) => {
 }, (app) => {
   try { app.delete(app.findCollectionByNameOrId('kiosk_auth_events')) } catch {}
   const employees = app.findCollectionByNameOrId('employees')
+  if (employees.indexes) employees.indexes = employees.indexes.filter((index) => index.indexOf('idx_employees_kiosk_pin_key') === -1)
   if (employees.fields.getByName('kiosk_pin_key')) employees.fields.removeByName('kiosk_pin_key')
   if (employees.fields.getByName('kiosk_pin_set_at')) employees.fields.removeByName('kiosk_pin_set_at')
   app.save(employees)

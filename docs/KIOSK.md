@@ -43,16 +43,20 @@ can always clear one.
 
 - 3 wrong PINs in 15 minutes lock that employee out for 10 seconds, then 30
   seconds, 5 minutes, 15 minutes and 30 minutes as attempts continue.
-- 20 wrong PINs in 15 minutes lock the tablet itself; a manager unlocks it in
-  **Settings → Kiosk mode → Unlock**.
+- 20 wrong PINs in 15 minutes lock the tablet itself. The tablet stays locked
+  until a manager unlocks it in **Settings → Kiosk mode → Unlock**, which also
+  clears employee locks on that tablet.
 - Repeated pairing codes from one client address are capped (10 per 10 minutes).
-- A correct PIN clears that employee's count.
+- A successful PIN check clears that employee's count server-side.
 - Every attempt is recorded in `kiosk_auth_events` (employee, tablet, a hash of
   the client address, time) for manager review. The lockout is derived from that
   trail, so nothing goes stale.
 
-A locked kiosk answers `429` with `retry_after` in seconds; the tablet shows the
-countdown and disables the keypad until it expires. Manager touch points:
+A locked kiosk answers `429` with `retry_after` in seconds; a manager-only
+tablet lock carries `manager_unlock: true` with `retry_after: 0`. A wrong PIN
+answers `401` with `pin_rejected: true`; a wrong PIN that trips a lock answers
+`429` with `pin_rejected: true` so the tablet can drop that queue entry rather
+than retry it. Manager touch points:
 
 - `POST /api/openroster/kiosk/reset-lock` with `{ employee }` or `{ device }`.
 - `POST /api/openroster/kiosk/employee-pin` — setting a PIN also clears that
@@ -74,8 +78,10 @@ so an offline tablet cannot record punches nobody authenticated. Queued punches
 carry the time the employee tapped, are marked `PIN verified on sync` on the
 punch, and are accepted up to 12 hours later. A queued punch the server refuses
 (wrong PIN) is dropped and counted on the tablet banner so a manager can be
-asked to look; one blocked by a lockout is retried. The queue holds at most 50
-punches per tablet and its PINs are dropped as soon as each punch syncs.
+asked to look; one blocked by a lockout is retried after `retry_after`, and a
+revoked tablet token keeps the queue instead of discarding it. The queue holds
+at most 50 punches per tablet and its PINs are dropped as soon as each punch
+syncs.
 
 ## Manager override
 
@@ -94,8 +100,9 @@ The kiosk calls:
 - `POST /api/openroster/kiosk/employee-pin` (manager, set or clear one PIN)
 - `POST /api/openroster/kiosk/reset-lock` (manager, clear a lockout)
 
-A locked kiosk answers `429` with a `retry_after` field in `data`; a wrong PIN
-answers `401` with `data.attempts_left`.
+A locked kiosk answers `429` with `data.retry_after` (and `data.manager_unlock`
+for a tablet lock); a wrong PIN answers `401` with `data.attempts_left` and
+`data.pin_rejected`.
 
 A native iPad/Android client should reuse those routes and store the device
 token in the platform keychain/keystore. NFC/camera badge scanning, MDM, and

@@ -502,3 +502,85 @@ test("a concurrent pepper initialization does not overwrite the winner", () => {
     globalThis.__kioskPepper = savedPepper;
   }
 });
+
+test("lockout escalation reaches the later cooldown tiers", () => {
+  const now = Date.now();
+  const rows = [];
+  for (let i = 0; i < 4; i++) rows.push(authEvent("fail", now - 1000 - i, { employee: "emp1" }));
+  const four = h.kioskLockState(fakeApp(rows), { employee: "emp1" }, h.KIOSK_EMPLOYEE_FAIL_LIMIT, h.KIOSK_PIN_WINDOW_MS, null);
+  assert.equal(four.fails, 4, "the query fetches beyond the first threshold");
+  assert.ok(four.retryAfter >= 28 && four.retryAfter <= 30, `expected 30s tier, got ${four.retryAfter}`);
+
+  for (let i = 4; i < 7; i++) rows.push(authEvent("fail", now - 1000 - i, { employee: "emp1" }));
+  const seven = h.kioskLockState(fakeApp(rows), { employee: "emp1" }, h.KIOSK_EMPLOYEE_FAIL_LIMIT, h.KIOSK_PIN_WINDOW_MS, null);
+  assert.equal(seven.fails, 7);
+  assert.ok(seven.retryAfter >= 1798 && seven.retryAfter <= 1800, `expected 30m tier, got ${seven.retryAfter}`);
+});
+
+test("a tablet lock persists until a device-scoped manager reset", () => {
+  const now = Date.now();
+  const rows = [];
+  for (let i = 0; i < h.KIOSK_DEVICE_FAIL_LIMIT; i++) rows.push(authEvent("fail", now - 1000 - i, { device: "dev1", employee: "emp" + i }));
+  const app = fakeApp(rows);
+  const locked = h.kioskDeviceLockState(app, "dev1", h.KIOSK_DEVICE_FAIL_LIMIT, h.KIOSK_PIN_WINDOW_MS);
+  assert.equal(locked.managerUnlock, true);
+  assert.equal(locked.retryAfter, 0);
+
+  const oldRows = rows.map((row, index) => authEvent("fail", now - h.KIOSK_PIN_WINDOW_MS - 60000 - index, { device: "dev1", employee: "emp" + index }));
+  assert.equal(
+    h.kioskDeviceLockState(fakeApp(oldRows), "dev1", h.KIOSK_DEVICE_FAIL_LIMIT, h.KIOSK_PIN_WINDOW_MS).managerUnlock,
+    true,
+    "expired failures do not silently unlock the tablet",
+  );
+
+  const resetApp = fakeApp(oldRows.concat([authEvent("reset", now - 1000, { device: "dev1" })]));
+  const unlocked = h.kioskDeviceLockState(resetApp, "dev1", h.KIOSK_DEVICE_FAIL_LIMIT, h.KIOSK_PIN_WINDOW_MS);
+  assert.equal(unlocked.managerUnlock, false);
+  assert.equal(unlocked.attemptsLeft, h.KIOSK_DEVICE_FAIL_LIMIT);
+});
+
+test("an address-scoped reset only clears that address's failure window", () => {
+  const now = Date.now();
+  const rows = [];
+  for (let i = 0; i < h.KIOSK_PAIR_FAIL_LIMIT; i++) rows.push(authEvent("fail", now - 500 - i, { ip_hash: "abc" }));
+  rows.push(authEvent("reset", now - 50, { ip_hash: "def" }));
+  const state = h.kioskLockState(fakeApp(rows), { ip_hash: "abc" }, h.KIOSK_PAIR_FAIL_LIMIT, h.KIOSK_PAIR_WINDOW_MS, h.KIOSK_PAIR_LOCK_SECONDS);
+  assert.equal(state.fails, h.KIOSK_PAIR_FAIL_LIMIT);
+  assert.ok(state.retryAfter > 0, "a reset for another address does not clear this one");
+
+  const ownReset = h.kioskLockState(fakeApp(rows.concat([authEvent("reset", now - 40, { ip_hash: "abc" })])), { ip_hash: "abc" }, h.KIOSK_PAIR_FAIL_LIMIT, h.KIOSK_PAIR_WINDOW_MS, h.KIOSK_PAIR_LOCK_SECONDS);
+  assert.equal(ownReset.fails, 0);
+  assert.equal(ownReset.retryAfter, 0);
+});
+
+test("a legacy keyless employee still blocks a duplicate PIN", () => {
+  const legacyHash = crypto.createHash("sha256").update("4821").digest("hex");
+  const rows = [
+    record({ id: "legacy", company: "co1", kiosk_pin_hash: legacyHash, kiosk_pin_key: "" }),
+    record({ id: "owner", company: "co1", kiosk_pin_hash: "", kiosk_pin_key: "" }),
+  ];
+  const app = {
+    findRecordsByFilter: (collection, filter, sort, limit, offset, params) => {
+      let out = rows.slice();
+      if (filter.includes("company = {:company}")) out = out.filter((row) => row.getString("company") === params.company);
+      if (filter.includes("kiosk_pin_hash != ''")) out = out.filter((row) => row.getString("kiosk_pin_hash") !== "");
+      if (filter.includes("kiosk_pin_key = ''")) out = out.filter((row) => row.getString("kiosk_pin_key") === "");
+      if (filter.includes("id != {:ignore}")) out = out.filter((row) => row.getString("id") !== params.ignore);
+      return out.slice(0, limit);
+    },
+  };
+  assert.equal(h.kioskPinTakenByLegacy(app, "co1", "4821", "owner", "pepper"), true);
+  assert.equal(h.kioskPinTakenByLegacy(app, "co1", "4821", "legacy", "pepper"), false, "the employee may keep their own PIN");
+  assert.equal(h.kioskPinTakenByLegacy(app, "co1", "9173", "owner", "pepper"), false);
+});
+
+test("a locked response can carry a pin-rejected discriminator", () => {
+  const e = { json: (status, body) => ({ status, body }) };
+  const wrong = h.kioskLocked(e, "Incorrect PIN.", 10, { pin_rejected: true });
+  assert.equal(wrong.status, 429);
+  assert.equal(wrong.body.data.pin_rejected, true);
+  assert.equal(wrong.body.data.retry_after, 10);
+  const manager = h.kioskLocked(e, "Locked.", 0, { manager_unlock: true });
+  assert.equal(manager.body.data.manager_unlock, true);
+  assert.equal(manager.body.data.retry_after, 0);
+});

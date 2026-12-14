@@ -639,6 +639,7 @@ async function main() {
     });
     assert.equal(wrongPin.status, 401, "wrong kiosk PIN rejected");
     assert.equal(wrongPin.data.data.attempts_left, 2, "the tablet is told how many tries are left");
+    assert.equal(wrongPin.data.data.pin_rejected, true, "a failed PIN is distinguishable from a lockout");
     const pinlessPunch = await request("/api/openroster/kiosk/punch", {
       method: "POST",
       headers: kioskHeaders,
@@ -662,17 +663,19 @@ async function main() {
     assert.equal(lockedKiosk.status, 429, "a locked kiosk refuses even the right PIN");
     assert.equal(lockedKiosk.data.data.locked, true);
     assert.ok(lockedKiosk.data.data.retry_after >= 1, "the lockout reports a cooldown");
+    assert.notEqual(lockedKiosk.data.data.pin_rejected, true, "a pre-verification lockout is not a rejected PIN");
     const strangerUnlock = await request("/api/openroster/kiosk/reset-lock", {
       method: "POST",
       body: { employee: sam.id },
     });
     assert.equal(strangerUnlock.status, 401, "unlocking a kiosk lockout needs a manager");
-    const unlocked = await request("/api/openroster/kiosk/reset-lock", {
+    // A device-scoped unlock also clears the employee-scoped lock on that tablet.
+    const deviceUnlock = await request("/api/openroster/kiosk/reset-lock", {
       method: "POST",
       token,
-      body: { employee: sam.id },
+      body: { device: kioskDevice.data.device.id },
     });
-    assert.equal(unlocked.status, 200, JSON.stringify(unlocked.data));
+    assert.equal(deviceUnlock.status, 200, JSON.stringify(deviceUnlock.data));
     const kioskPunch = await request("/api/openroster/kiosk/punch", {
       method: "POST",
       headers: kioskHeaders,
@@ -686,6 +689,28 @@ async function main() {
       body: { employee: sam.id, type: kioskType === "in" ? "out" : "in", pin: samPin },
     });
     assert.equal(reverseKiosk.status, 200, "kiosk can reverse the punch for cleanup");
+    // Trigger an employee lock, clear it with an employee-scoped reset, then confirm only
+    // the wrong PIN is refused (no extra punch is recorded).
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await request("/api/openroster/kiosk/punch", {
+        method: "POST",
+        headers: kioskHeaders,
+        body: { employee: sam.id, type: kioskType, pin: "0002" },
+      });
+    }
+    const employeeUnlock = await request("/api/openroster/kiosk/reset-lock", {
+      method: "POST",
+      token,
+      body: { employee: sam.id },
+    });
+    assert.equal(employeeUnlock.status, 200, JSON.stringify(employeeUnlock.data));
+    const afterEmployeeUnlock = await request("/api/openroster/kiosk/punch", {
+      method: "POST",
+      headers: kioskHeaders,
+      body: { employee: sam.id, type: kioskType, pin: "0003" },
+    });
+    assert.equal(afterEmployeeUnlock.status, 401, "the employee is no longer locked out");
+    await request("/api/openroster/kiosk/reset-lock", { method: "POST", token, body: { employee: sam.id } });
     console.log("PASS kiosk PIN lockout and manager unlock");
 
     const offlineKioskId = `kiosk-offline-${Date.now()}`;
@@ -741,6 +766,7 @@ async function main() {
       },
     });
     assert.equal(wrongPinOffline.status, 401, "an offline queue entry is verified on sync");
+    assert.equal(wrongPinOffline.data.data.pin_rejected, true, "the sync can drop the bad queued entry");
     const duplicateKiosk = await request("/api/openroster/kiosk/punch", {
       method: "POST",
       headers: kioskHeaders,
