@@ -49,6 +49,9 @@ curl -s http://127.0.0.1:8097/api/openroster/bootstrap \
 | GET | `/api/openroster/kiosk/roster` | device | Active employees at the device location + clock state |
 | POST | `/api/openroster/kiosk/punch` | device | Employee punch with PIN; offline replay uses `offline:true` + `client_id` |
 | POST | `/api/openroster/kiosk/employee-pin` | manager | Set/clear an employee's hashed kiosk PIN |
+| GET | `/api/openroster/kiosk/manager-pin` | manager | Whether a manager override PIN is set (never the PIN) |
+| POST | `/api/openroster/kiosk/manager-pin` | manager | Set/clear the manager override PIN `{pin}` (hashed server-side) |
+| POST | `/api/openroster/kiosk/manager-pin/verify` | manager | Verify `{pin}`; five wrong tries lock for a minute |
 
 Device routes require `X-Kiosk-Token`. Tokens are clock-only and scoped to one
 company and location; see [`KIOSK.md`](KIOSK.md).

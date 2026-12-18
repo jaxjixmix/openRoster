@@ -86,8 +86,12 @@ syncs.
 ## Manager override
 
 The manager time-clock page remains the override path: corrections and
-supervisor punches happen there, behind manager authentication. The kiosk
-device itself has no payroll, people, or correction powers.
+supervisor punches happen there, behind manager authentication. Its optional
+override PIN is stored as a salted, peppered hash and checked by the server
+(`POST /api/openroster/kiosk/manager-pin/verify`); clients only learn whether a
+PIN is configured. Five wrong attempts pause verification for a minute. It is
+still a UI lock, not an authentication boundary — the manager session is the
+real gate. The kiosk device itself has no payroll, people, or correction powers.
 
 ## Native prep
 

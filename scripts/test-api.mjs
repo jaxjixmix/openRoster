@@ -570,15 +570,57 @@ async function main() {
     assert.ok(forecastShifts.data.items.every((shift) => shift.status === "draft"));
     console.log("PASS demand forecast and apply");
 
-    await request("/api/collections/kiosk_pins/records", {
+    const managerPinSet = await request("/api/openroster/kiosk/manager-pin", {
       method: "POST",
       token,
-      body: { company: bootstrap.data.company.id, pin: "2468", enabled: true },
+      body: { pin: "2468" },
     });
-    const managerPins = await request("/api/collections/kiosk_pins/records?perPage=10", { token });
-    assert.equal(managerPins.data.items.length, 1, "manager can read kiosk PIN");
+    assert.equal(managerPinSet.status, 200, JSON.stringify(managerPinSet.data));
+    const managerPinStatus = await request("/api/openroster/kiosk/manager-pin", { token });
+    assert.equal(managerPinStatus.status, 200, JSON.stringify(managerPinStatus.data));
+    assert.equal(managerPinStatus.data.enabled, true);
+    assert.equal(managerPinStatus.data.pin, undefined, "the status route never returns the PIN");
+    assert.equal(managerPinStatus.data.pin_hash, undefined);
+    const directPins = await request("/api/collections/kiosk_pins/records?perPage=10", { token });
+    assert.equal(directPins.ok, false, "managers cannot read kiosk_pins records directly");
     const samPins = await request("/api/collections/kiosk_pins/records?perPage=10", { token: samLogin.data.token });
-    assert.equal(samPins.data.items.length, 0, "employees cannot read kiosk PIN");
+    assert.equal(samPins.ok, false, "employees cannot read kiosk_pins records");
+    const badManagerPin = await request("/api/openroster/kiosk/manager-pin/verify", { method: "POST", token, body: { pin: "0000" } });
+    assert.equal(badManagerPin.status, 401, "wrong manager PIN rejected server-side");
+    const goodManagerPin = await request("/api/openroster/kiosk/manager-pin/verify", { method: "POST", token, body: { pin: "2468" } });
+    assert.equal(goodManagerPin.status, 200, JSON.stringify(goodManagerPin.data));
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const wrong = await request("/api/openroster/kiosk/manager-pin/verify", { method: "POST", token, body: { pin: "0001" } });
+      if (attempt < 4) assert.equal(wrong.status, 401);
+      else assert.equal(wrong.status, 429, "five wrong manager PINs lock verification");
+    }
+    const lockedManagerPin = await request("/api/openroster/kiosk/manager-pin/verify", { method: "POST", token, body: { pin: "2468" } });
+    assert.equal(lockedManagerPin.status, 429, "the right PIN is refused during the manager lock");
+    assert.ok(lockedManagerPin.data.data.retry_after >= 1);
+    const replacedManagerPin = await request("/api/openroster/kiosk/manager-pin", { method: "POST", token, body: { pin: "1357" } });
+    assert.equal(replacedManagerPin.status, 200);
+    const newManagerVerify = await request("/api/openroster/kiosk/manager-pin/verify", { method: "POST", token, body: { pin: "1357" } });
+    assert.equal(newManagerVerify.status, 200, "setting a new PIN clears the lock");
+    const suLogin = await request("/api/collections/_superusers/auth-with-password", {
+      method: "POST",
+      body: { identity: SUPER_EMAIL, password: SUPER_PASSWORD },
+    });
+    assert.equal(suLogin.status, 200);
+    const suToken = suLogin.data.token;
+    const storedPins = await request("/api/collections/kiosk_pins/records?perPage=10", { token: suToken });
+    const storedPin = storedPins.data.items[0];
+    assert.ok(storedPin && storedPin.pin_hash.startsWith("v2$"), "the manager PIN is stored hashed");
+    assert.equal(storedPin.pin, "", "no plaintext PIN remains after saving");
+    await request(`/api/collections/kiosk_pins/records/${storedPin.id}`, {
+      method: "PATCH",
+      token: suToken,
+      body: { pin: "8642", pin_hash: "", failed_attempts: 0, locked_until: "" },
+    });
+    const legacyManagerVerify = await request("/api/openroster/kiosk/manager-pin/verify", { method: "POST", token, body: { pin: "8642" } });
+    assert.equal(legacyManagerVerify.status, 200, "a legacy plaintext PIN verifies once");
+    const upgradedPins = await request("/api/collections/kiosk_pins/records?perPage=10", { token: suToken });
+    assert.equal(upgradedPins.data.items[0].pin, "", "legacy plaintext PIN is cleared after upgrade");
+    assert.ok(upgradedPins.data.items[0].pin_hash.startsWith("v2$"), "legacy PIN is rehashed");
     console.log("PASS kiosk PIN access");
 
     const kioskDevice = await request("/api/openroster/kiosk/devices", {

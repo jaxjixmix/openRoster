@@ -7,8 +7,8 @@ import type {
   EmployeeCertification,
   Holiday,
   Location,
+  ManagerKioskPinStatus,
   KioskDevice,
-  KioskPin,
   PayPeriod,
   PayRule,
   PtoEntry,
@@ -184,27 +184,16 @@ export async function getSwaps(): Promise<ShiftSwap[]> {
   return result.items || [];
 }
 
-export async function getKioskPin(companyId: string): Promise<KioskPin | null> {
-  try {
-    return await pb.collection("kiosk_pins").getFirstListItem<KioskPin>(
-      pb.filter("company = {:company}", { company: companyId }),
-    );
-  } catch {
-    return null;
-  }
+export async function getManagerKioskPin(): Promise<ManagerKioskPinStatus> {
+  return pb.send("/api/openroster/kiosk/manager-pin", { method: "GET" });
 }
 
-export async function saveKioskPin(companyId: string, pin: string): Promise<void> {
-  const existing = await getKioskPin(companyId);
-  if (!pin.trim()) {
-    if (existing) await pb.collection("kiosk_pins").delete(existing.id);
-    return;
-  }
-  if (existing) {
-    await pb.collection("kiosk_pins").update(existing.id, { pin: pin.trim(), enabled: true });
-  } else {
-    await pb.collection("kiosk_pins").create({ company: companyId, pin: pin.trim(), enabled: true });
-  }
+export async function saveManagerKioskPin(pin: string): Promise<ManagerKioskPinStatus> {
+  return pb.send("/api/openroster/kiosk/manager-pin", { method: "POST", body: { pin } });
+}
+
+export async function verifyManagerKioskPin(pin: string): Promise<void> {
+  await pb.send("/api/openroster/kiosk/manager-pin/verify", { method: "POST", body: { pin } });
 }
 
 export async function getPayPeriods(): Promise<PayPeriod[]> {
