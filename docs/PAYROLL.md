@@ -11,7 +11,7 @@ OpenRoster is a scheduling and time-and-attendance tool with a **payroll preview
 - Locks pay runs after approval: `draft → approved → paid → voided`.
 - Marks the matching `pay_periods` row `closed` when paid and reopens it when a paid run is voided.
 - Keeps stubs and timesheets when a run is voided.
-- Exports preview/pay data to CSV. Printable/PDF stubs are not included yet.
+- Exports preview/pay data to CSV and provides printable pay stubs (print / save as PDF from a stub page).
 
 ## Tax and payment strategy
 
