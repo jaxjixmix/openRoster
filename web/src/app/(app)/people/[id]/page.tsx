@@ -72,6 +72,7 @@ import {
 import { ShiftRow } from "@/components/shift-row";
 import { PersonModal } from "@/components/person-modal";
 import { useToast } from "@/lib/toast";
+import { PUNCH_LABELS } from "@/lib/punches";
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
@@ -101,6 +102,9 @@ export default function PersonPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [editOpen, setEditOpen] = useState(false);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archiveBusy, setArchiveBusy] = useState(false);
+  const [lastDay, setLastDay] = useState(today);
   const [availForm, setAvailForm] = useState({ weekday: "1", start: "09:00", end: "17:00" });
   const [availBusy, setAvailBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -182,19 +186,20 @@ export default function PersonPage() {
   async function toggleArchive() {
     if (!person) return
     const archiving = person.status !== "archived"
-    const message = archiving
-      ? `Archive ${fullName(person)}? They will disappear from scheduling; payroll history stays intact.`
-      : `Restore ${fullName(person)} to the active roster?`
-    if (!window.confirm(message)) return
+    if (!archiving && !window.confirm(`Restore ${fullName(person)} to the active roster? They can sign in again. Their old shifts are not given back.`)) return
+    setArchiveBusy(true)
     try {
       await pb.collection("employees").update(person.id, {
         status: archiving ? "archived" : "active",
-        archived_at: archiving ? new Date().toISOString() : "",
+        ...(archiving ? { termination_date: `${lastDay} 00:00:00.000Z` } : {}),
       })
+      setArchiveOpen(false)
       await load()
       toast(archiving ? "Person archived." : "Person restored.")
     } catch (err) {
       toast(errorMessage(err), "error")
+    } finally {
+      setArchiveBusy(false)
     }
   }
 
@@ -256,7 +261,7 @@ export default function PersonPage() {
     if (!person) return;
     setAvailBusy(true);
     try {
-      if (availForm.start >= availForm.end) throw new Error("End time must be after start time.");
+      if (!availForm.start || !availForm.end || availForm.start === availForm.end) throw new Error("Choose different start and end times.");
       await pb.collection("availability").create({
         employee: person.id,
         weekday: availForm.weekday,
@@ -344,9 +349,11 @@ export default function PersonPage() {
 
   return (
     <div className="fade-in">
-      <Link href="/people" className="mb-4 inline-flex items-center gap-1.5 text-xs font-medium text-muted hover:text-ink">
-        <ArrowLeft className="size-3.5" /> All people
-      </Link>
+      {canManage && (
+        <Link href="/people" className="mb-4 inline-flex items-center gap-1.5 text-xs font-medium text-muted hover:text-ink">
+          <ArrowLeft className="size-3.5" /> All people
+        </Link>
+      )}
 
       <div className="panel-raised mb-5 overflow-hidden">
         <div className="flex flex-col gap-5 p-6 sm:flex-row sm:items-center">
@@ -374,7 +381,7 @@ export default function PersonPage() {
               </Button>
             )}
             {canManage && (
-              <Button variant="outline" onClick={() => void toggleArchive()}>
+              <Button variant="outline" loading={archiveBusy} onClick={() => (person.status === "archived" ? void toggleArchive() : setArchiveOpen(true))}>
                 {person.status === "archived" ? <ArchiveRestore className="size-4" /> : <Archive className="size-4" />}
                 {person.status === "archived" ? "Restore" : "Archive"}
               </Button>
@@ -386,19 +393,41 @@ export default function PersonPage() {
             ["This week", hours(weekHours), `${weekShifts.length} shifts`],
             ["PTO balance", hours(person.pto_balance_hours), "Available"],
             [person.pay_type === "salary" ? "Salary" : "Hourly rate", person.pay_type === "salary" ? money(person.pay_rate) : `${money(person.pay_rate)}/hr`, titleCase(person.pay_type)],
-            ["Tenure", tenureMonths >= 12 ? `${(tenureMonths / 12).toFixed(1)} yrs` : `${tenureMonths} mo`, person.hire_date ? formatDate(person.hire_date, "UTC") : "—"],
+            person.status === "archived" && person.termination_date ? ["Last day", formatDate(person.termination_date, "UTC"), "Archived"] : ["Tenure", tenureMonths >= 12 ? `${(tenureMonths / 12).toFixed(1)} yrs` : `${tenureMonths} mo`, person.hire_date ? formatDate(person.hire_date, "UTC") : "—"],
           ].map(([label, value, hint]) => (
             <div key={label} className="border-r border-line px-5 py-4 last:border-r-0">
               <p className="eyebrow">{label}</p>
               <p className="mt-1 text-lg font-semibold tracking-tight tabular">{value}</p>
-              <p className="text-[10px] text-muted">{hint}</p>
+              <p className="text-[11px] text-muted">{hint}</p>
             </div>
           ))}
         </div>
       </div>
 
+      <Modal
+        open={archiveOpen}
+        onClose={() => setArchiveOpen(false)}
+        title={`Archive ${fullName(person)}`}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setArchiveOpen(false)}>Cancel</Button>
+            <Button onClick={() => void toggleArchive()} loading={archiveBusy} disabled={!lastDay}>Archive</Button>
+          </>
+        }
+      >
+        <div>
+          <Label>Last day worked</Label>
+          <Input type="date" max={today} value={lastDay} onChange={(e) => setLastDay(e.target.value)} />
+        </div>
+        <ul className="mt-4 list-disc space-y-1.5 pl-5 text-sm text-muted">
+          <li>They are signed out now and can&apos;t sign in again.</li>
+          <li>Their upcoming shifts become open, for you to fill.</li>
+          <li>Hours up to the last day are still paid. Generate and approve their final timesheet as usual.</li>
+        </ul>
+      </Modal>
+
       <div className="grid gap-5 xl:grid-cols-[1.1fr_1fr]">
-        <div className="space-y-5">
+        <div className="min-w-0 space-y-5">
           <section className="panel-raised overflow-hidden">
             <div className="flex items-center justify-between border-b border-line px-5 py-4">
               <div>
@@ -419,7 +448,7 @@ export default function PersonPage() {
             <div className="flex items-center justify-between border-b border-line px-5 py-4">
               <div>
                 <p className="text-sm font-semibold">Weekly availability</p>
-                <p className="mt-0.5 text-xs text-muted">Used by auto-fill to respect their time</p>
+                <p className="mt-0.5 text-xs text-muted">{availability.length ? "Shifts can only be assigned inside these hours." : "No limits set, so they can be scheduled any time."}</p>
               </div>
               <Badge tone="neutral">{availability.length} windows</Badge>
             </div>
@@ -428,12 +457,12 @@ export default function PersonPage() {
                 <div key={day} className="flex items-start gap-3 px-5 py-2.5">
                   <span className="w-24 shrink-0 text-xs text-muted">{day}</span>
                   <div className="flex flex-1 flex-wrap gap-1.5">
-                    {(byDay[String(index)] || []).length === 0 && <span className="text-xs text-muted/60">Unavailable</span>}
+                    {(byDay[String(index)] || []).length === 0 && <span className="text-xs text-muted/60">{availability.length ? "Unavailable" : "Any time"}</span>}
                     {(byDay[String(index)] || []).map((w) => (
-                      <span key={w.id} className="inline-flex items-center gap-1 rounded-md bg-[#eef0e7] px-2 py-1 font-mono text-[10px] text-[#3e5b3d]">
+                      <span key={w.id} className="inline-flex items-center gap-1 rounded-md bg-[#eef0e7] px-2 py-1 font-mono text-[11px] text-[#3e5b3d]">
                         {w.start_time}–{w.end_time}
                         {canEditAvailability && (
-                          <button onClick={() => removeAvailability(w)} className="text-[#7f8f77] hover:text-danger" title="Remove">
+                          <button onClick={() => removeAvailability(w)} className="text-[#7f8f77] hover:text-danger" title="Remove" aria-label={`Remove ${day} ${w.start_time} to ${w.end_time}`}>
                             <Trash2 className="size-2.5" />
                           </button>
                         )}
@@ -444,7 +473,7 @@ export default function PersonPage() {
               ))}
             </div>
             {canEditAvailability && (
-              <div className="grid grid-cols-[1fr_1fr_1fr_auto] gap-2 border-t border-line bg-[#f7f4ec] p-3">
+              <div className="grid grid-cols-2 gap-2 border-t border-line bg-[#f7f4ec] p-3 sm:grid-cols-[1fr_1fr_1fr_auto]">
                 <Select value={availForm.weekday} onChange={(e) => setAvailForm({ ...availForm, weekday: e.target.value })} className="h-9 text-xs">
                   {WEEKDAYS.map((day, index) => <option key={day} value={String(index)}>{day.slice(0, 3)}</option>)}
                 </Select>
@@ -472,7 +501,7 @@ export default function PersonPage() {
                   <FileText className="size-4 text-muted" />
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-xs font-medium">{doc.name}</p>
-                    <p className="text-[10px] text-muted">{formatDate(doc.created, "UTC")}</p>
+                    <p className="text-[11px] text-muted">{formatDate(doc.created, "UTC")}</p>
                   </div>
                   <button
                     onClick={() => void openDocument(doc)}
@@ -481,7 +510,7 @@ export default function PersonPage() {
                     Open
                   </button>
                   {canManage && (
-                    <button onClick={() => void removeDocument(doc)} className="text-muted hover:text-danger">
+                    <button onClick={() => void removeDocument(doc)} aria-label={`Delete ${doc.name}`} className="text-muted hover:text-danger">
                       <Trash2 className="size-3.5" />
                     </button>
                   )}
@@ -490,7 +519,6 @@ export default function PersonPage() {
               {documents.length === 0 && <p className="px-5 py-6 text-center text-xs text-muted">No documents uploaded.</p>}
             </div>
           </section>
-        </div>
 
           <section className="panel-raised overflow-hidden">
             <div className="flex items-center justify-between border-b border-line px-5 py-4">
@@ -511,7 +539,7 @@ export default function PersonPage() {
                   <div key={row.id} className="flex items-center justify-between gap-3 px-5 py-3">
                     <div className="min-w-0">
                       <p className="truncate text-xs font-medium">{row.expand?.certification?.name || "Certification"}</p>
-                      <p className="text-[10px] text-muted">
+                      <p className="text-[11px] text-muted">
                         {row.issued_at ? `Issued ${formatDate(row.issued_at, "UTC")}` : "No issue date"}
                         {row.expires_at ? ` · ${expired ? "Expired" : "Expires"} ${formatDate(row.expires_at, "UTC")}` : " · No expiry"}
                       </p>
@@ -519,7 +547,7 @@ export default function PersonPage() {
                     <div className="flex items-center gap-2">
                       <Badge tone={expired ? "danger" : "success"}>{expired ? "Expired" : "Valid"}</Badge>
                       {canManage && (
-                        <button onClick={() => void removeCertification(row)} className="text-muted hover:text-danger" title="Remove">
+                        <button onClick={() => void removeCertification(row)} className="text-muted hover:text-danger" title="Remove" aria-label="Remove certification">
                           <Trash2 className="size-3.5" />
                         </button>
                       )}
@@ -530,6 +558,7 @@ export default function PersonPage() {
               {employeeCertifications.length === 0 && <p className="px-5 py-6 text-center text-xs text-muted">No certifications on file.</p>}
             </div>
           </section>
+        </div>
 
         <div className="space-y-5">
           <section className="panel-raised p-5">
@@ -557,7 +586,7 @@ export default function PersonPage() {
                 <div key={r.id} className="flex items-center justify-between gap-3 px-5 py-2.5">
                   <div>
                     <p className="text-xs font-medium">{titleCase(r.type)}</p>
-                    <p className="text-[10px] text-muted">
+                    <p className="text-[11px] text-muted">
                       {formatDate(r.start_date, "UTC")} – {formatDate(r.end_date, "UTC")} · {hours(r.hours)}
                     </p>
                   </div>
@@ -585,7 +614,7 @@ export default function PersonPage() {
                 <div key={entry.id} className="flex items-center justify-between gap-3 px-5 py-2.5">
                   <div className="min-w-0">
                     <p className="text-xs font-medium capitalize">{entry.type}</p>
-                    <p className="truncate text-[10px] text-muted">
+                    <p className="truncate text-[11px] text-muted">
                       {formatDate(entry.date, "UTC")} · {entry.note || "—"}
                     </p>
                   </div>
@@ -610,8 +639,8 @@ export default function PersonPage() {
                     <Clock3 className="size-3" />
                     {formatDate(p.punched_at, tz)}
                   </span>
-                  <span className={`font-mono text-[11px] ${p.type === "in" ? "text-sage" : "text-accent"}`}>
-                    {p.type === "in" ? "in" : "out"} {formatTime(p.punched_at, tz)}
+                  <span className={`font-mono text-[11px] ${p.type === "out" ? "text-accent" : p.type === "break_start" ? "text-[#82621c]" : "text-sage"}`}>
+                    {PUNCH_LABELS[p.type]} {formatTime(p.punched_at, tz)}
                   </span>
                 </div>
               ))}
@@ -621,16 +650,16 @@ export default function PersonPage() {
 
           <section className="panel-raised overflow-hidden">
             <div className="flex items-center justify-between border-b border-line px-5 py-4">
-              <p className="text-sm font-semibold">Pay history</p>
+              <p className="text-sm font-semibold">Timesheets and gross pay</p>
             </div>
             <div className="divide-y divide-line">
               {sheets.slice(0, 4).map((s) => (
                 <div key={s.id} className="flex items-center justify-between px-5 py-2.5">
                   <div>
                     <p className="text-xs font-medium">{formatDate(s.period_start, "UTC")} – {formatDate(s.period_end, "UTC")}</p>
-                    <p className="text-[10px] text-muted">{hours(s.total_hours)} · {titleCase(s.status)}</p>
+                    <p className="text-[11px] text-muted">{hours(s.total_hours)} · {titleCase(s.status)}</p>
                   </div>
-                  <span className="font-mono text-xs tabular">{money((s.regular_hours || 0) * (person.pay_rate || 0))}</span>
+                  <span className="font-mono text-xs tabular">{person.pay_type === "salary" ? "Salary" : money(((s.regular_hours || 0) + (s.pto_hours || 0) + (s.overtime_hours || 0) * (company?.overtime_multiplier || 1.5)) * (person.pay_rate || 0))}</span>
                 </div>
               ))}
               {sheets.length === 0 && <p className="px-5 py-6 text-center text-xs text-muted">No timesheets yet.</p>}

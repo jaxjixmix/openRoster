@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useId, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
+import { useEffect, useId, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from "react";
 import { Loader2, X } from "lucide-react";
 import { cn } from "@/lib/cn";
+export { Select } from "@/components/select";
 import { avatarTone, initials } from "@/lib/format";
 
 type ButtonVariant = "primary" | "accent" | "outline" | "ghost" | "danger" | "dark";
@@ -28,6 +29,7 @@ export function Button({
   variant = "primary",
   size = "md",
   loading,
+  disabled,
   className,
   children,
   ...props
@@ -44,7 +46,7 @@ export function Button({
         buttonSizes[size],
         className,
       )}
-      disabled={loading || props.disabled}
+      disabled={loading || disabled}
       aria-busy={loading || undefined}
       {...props}
     >
@@ -68,14 +70,6 @@ export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElem
 
 export function Textarea({ className, ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
   return <textarea className={cn("field-area", className)} {...props} />;
-}
-
-export function Select({ className, children, ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
-  return (
-    <select className={cn("field appearance-none pr-8", className)} {...props}>
-      {children}
-    </select>
-  );
 }
 
 export function Toggle({
@@ -131,7 +125,7 @@ export function Badge({
     gold: "bg-[#f3e9d2] text-[#82621c] border-[#e6d4ac]",
   };
   return (
-    <span className={cn("inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.06em]", tones[tone], className)}>
+    <span className={cn("inline-flex shrink-0 items-center whitespace-nowrap gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold uppercase tracking-[0.06em]", tones[tone], className)}>
       {children}
     </span>
   );
@@ -189,6 +183,11 @@ export function Modal({
   const panelRef = useRef<HTMLDivElement>(null);
   const previousFocus = useRef<Element | null>(null);
   const titleId = useId();
+  // Callers pass inline handlers; reading the latest from a ref keeps re-renders from moving focus.
+  const closeRef = useRef(onClose);
+  useEffect(() => {
+    closeRef.current = onClose;
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -203,8 +202,9 @@ export function Modal({
     };
 
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return; // an open dropdown inside the dialog used this key
       if (e.key === "Escape") {
-        onClose();
+        closeRef.current();
         return;
       }
       if (e.key !== "Tab") return;
@@ -237,7 +237,7 @@ export function Modal({
       document.body.style.overflow = "";
       if (previousFocus.current instanceof HTMLElement) previousFocus.current.focus();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
   const widths = { sm: "max-w-md", md: "max-w-xl", lg: "max-w-3xl", xl: "max-w-5xl" };
@@ -414,7 +414,7 @@ export function Tabs<T extends string>({
         >
           {tab.label}
           {typeof tab.count === "number" && (
-            <span className="ml-1.5 rounded-full bg-[#eae5d8] px-1.5 py-0.5 text-[10px] tabular">
+            <span className="ml-1.5 rounded-full bg-[#eae5d8] px-1.5 py-0.5 text-[11px] tabular">
               {tab.count}
             </span>
           )}

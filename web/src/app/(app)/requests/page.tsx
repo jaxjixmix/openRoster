@@ -1,13 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { CalendarPlus, Check, Inbox, X } from "lucide-react";
+import Link from "next/link";
+import { CalendarDays, CalendarPlus, Check, Inbox, X } from "lucide-react";
 import { pb } from "@/lib/pb";
 import { useAuth } from "@/lib/auth";
 import { errorMessage, getBlackoutDates, getEmployees, getTimeOff } from "@/lib/data";
 import type { BlackoutDate, Employee, TimeOffRequest } from "@/lib/types";
 import { formatDate } from "@/lib/dates";
-import { fullName, hours, titleCase } from "@/lib/format";
+import { fullName, hours, leaveHours, titleCase } from "@/lib/format";
 import {
   Avatar,
   Badge,
@@ -90,6 +91,10 @@ export default function RequestsPage() {
     .filter((r) => r.status === "approved")
     .reduce((sum, r) => sum + (r.hours || 0), 0);
 
+  function setDates(start_date: string, end_date: string) {
+    setForm({ ...form, start_date, end_date, hours: String(leaveHours(start_date, end_date) || form.hours) });
+  }
+
   async function setStatus(request: TimeOffRequest, status: "approved" | "denied") {
     try {
       await pb.collection("time_off_requests").update(request.id, {
@@ -142,9 +147,14 @@ export default function RequestsPage() {
             : "Ask for time off and keep an eye on approval."
         }
         actions={
-          <Button onClick={() => setModalOpen(true)}>
-            <CalendarPlus className="size-4" /> Request time off
-          </Button>
+          <>
+            <Link href="/calendar">
+              <Button variant="outline" tabIndex={-1}><CalendarDays className="size-4" /> Calendar</Button>
+            </Link>
+            <Button onClick={() => setModalOpen(true)}>
+              <CalendarPlus className="size-4" /> Request time off
+            </Button>
+          </>
         }
       />
 
@@ -213,7 +223,7 @@ export default function RequestsPage() {
                       </Button>
                     </>
                   ) : (
-                    <span className="text-[10px] text-muted">
+                    <span className="text-[11px] text-muted">
                       {request.status === "approved" ? "Approved" : request.status === "denied" ? "Not approved" : "Waiting on manager"}
                     </span>
                   )}
@@ -262,16 +272,17 @@ export default function RequestsPage() {
             <div>
               <Label>Hours</Label>
               <Input type="number" min="0" step="1" value={form.hours} onChange={(e) => setForm({ ...form, hours: e.target.value })} />
+              <p className="mt-1.5 text-xs text-muted">Total for the whole request. Filled in at 8h per weekday.</p>
             </div>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
               <Label>Start date</Label>
-              <Input type="date" value={form.start_date} onChange={(e) => setForm({ ...form, start_date: e.target.value, end_date: form.end_date || e.target.value })} />
+              <Input type="date" value={form.start_date} onChange={(e) => setDates(e.target.value, !form.end_date || form.end_date < e.target.value ? e.target.value : form.end_date)} />
             </div>
             <div>
               <Label>End date</Label>
-              <Input type="date" value={form.end_date} onChange={(e) => setForm({ ...form, end_date: e.target.value })} />
+              <Input type="date" value={form.end_date} min={form.start_date || undefined} onChange={(e) => setDates(form.start_date, e.target.value)} />
             </div>
           </div>
           {blackoutOverlap && (

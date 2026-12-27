@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { pb } from "@/lib/pb";
 import { useAuth } from "@/lib/auth";
 import { errorMessage, setEmployeeKioskPin } from "@/lib/data";
+import { todayIn } from "@/lib/dates";
 import type { Department, Employee, Location, Position } from "@/lib/types";
 import { Button, ErrorNote, Input, Label, Modal, Select, Textarea, Toggle } from "@/components/ui";
 import { useToast } from "@/lib/toast";
@@ -16,6 +17,13 @@ interface Props {
   departments: Department[];
   positions: Position[];
   onSaved: () => void;
+}
+
+// 32 unambiguous characters, so each random byte maps evenly.
+const PASSWORD_CHARS = "abcdefghjkmnpqrstuvwxyz23456789A";
+
+function temporaryPassword(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(14)), (byte) => PASSWORD_CHARS[byte % 32]).join("");
 }
 
 const EMPTY = {
@@ -37,7 +45,8 @@ const EMPTY = {
   notes: "",
   status: "active",
   create_login: true,
-  password: "OpenRoster123!",
+  password: "",
+  pay_effective_from: "",
 };
 
 export function PersonModal({ open, onClose, employee, locations, departments, positions, onSaved }: Props) {
@@ -73,16 +82,19 @@ export function PersonModal({ open, onClose, employee, locations, departments, p
         status: employee.status || "active",
         create_login: false,
         password: "",
+        pay_effective_from: todayIn(company?.timezone || "UTC"),
       });
     } else {
-      setForm({ ...EMPTY, location: locations[0]?.id || "" });
+      setForm({ ...EMPTY, location: locations[0]?.id || "", password: temporaryPassword() });
     }
-  }, [open, employee, locations]);
+  }, [open, employee, locations, company?.timezone]);
 
   const filteredPositions = useMemo(
     () => positions.filter((p) => !form.department || p.department === form.department),
     [positions, form.department],
   );
+
+  const rateChanged = !!employee && (form.pay_type !== (employee.pay_type || "hourly") || (Number(form.pay_rate) || 0) !== (employee.pay_rate || 0));
 
   function update<K extends keyof typeof form>(key: K, value: string | boolean) {
     setForm((f) => ({ ...f, [key]: value }));
@@ -95,6 +107,9 @@ export function PersonModal({ open, onClose, employee, locations, departments, p
       if (!form.first_name.trim() || !form.last_name.trim()) throw new Error("First and last name are required.");
       const wantsLogin = !!form.create_login && isAdmin;
       if (!employee && wantsLogin && !form.email.trim()) throw new Error("Email is required to create a login.");
+
+      const kioskPin = form.kiosk_pin.trim();
+      if (kioskPin && !/^\d{4,8}$/.test(kioskPin)) throw new Error("Kiosk PIN must be 4–8 digits.");
 
       let userId: string | undefined = employee?.user || undefined;
       if (!employee && wantsLogin) {
@@ -126,24 +141,26 @@ export function PersonModal({ open, onClose, employee, locations, departments, p
         pay_rate: Number(form.pay_rate) || 0,
         overtime_exempt: form.pay_type === "salary",
         max_weekly_hours: Number(form.max_weekly_hours) || 40,
-        pto_balance_hours: Number(form.pto_balance_hours) || 0,
+        // Only when edited: leave approved while this dialog was open must not be undone.
+        ...(form.pto_balance_hours !== String(employee?.pto_balance_hours || 0) && { pto_balance_hours: Number(form.pto_balance_hours) || 0 }),
         status: form.status,
         notes: form.notes || undefined,
       };
 
       let savedId = employee?.id || "";
       if (employee) {
-        await pb.collection("employees").update(employee.id, payload);
+        await pb.collection("employees").update(employee.id, rateChanged ? { ...payload, pay_effective_from: form.pay_effective_from } : payload);
         toast("Team member updated.");
       } else {
-        const created = await pb.collection("employees").create<{ id: string }>(payload);
+        const created = await pb.collection("employees").create<{ id: string }>(payload).catch(async (err) => {
+          // Without this the unused login keeps the email and a second try fails.
+          if (userId) await pb.collection("users").delete(userId).catch(() => {});
+          throw err;
+        });
         savedId = created.id;
         toast("Team member added.");
       }
-      if (form.kiosk_pin.trim()) {
-        if (!/^\d{4,8}$/.test(form.kiosk_pin.trim())) throw new Error("Kiosk PIN must be 4–8 digits.");
-        await setEmployeeKioskPin(savedId, form.kiosk_pin.trim());
-      }
+      if (kioskPin) await setEmployeeKioskPin(savedId, kioskPin);
       onSaved();
       onClose();
     } catch (err) {
@@ -222,6 +239,7 @@ export function PersonModal({ open, onClose, employee, locations, departments, p
             <Select value={form.employment_type} onChange={(e) => update("employment_type", e.target.value)}>
               <option value="full_time">Full-time</option>
               <option value="part_time">Part-time</option>
+              <option value="casual">Casual</option>
               <option value="contractor">Contractor</option>
             </Select>
           </div>
@@ -237,6 +255,14 @@ export function PersonModal({ open, onClose, employee, locations, departments, p
             <Input type="number" min="0" step="0.01" value={form.pay_rate} onChange={(e) => update("pay_rate", e.target.value)} />
           </div>
         </div>
+
+        {rateChanged && (
+          <div className="rounded-xl border border-line bg-[#f4f1e9] p-4">
+            <Label>New pay applies from</Label>
+            <Input type="date" value={form.pay_effective_from} onChange={(e) => update("pay_effective_from", e.target.value)} className="sm:w-56" required />
+            <p className="mt-1 text-[11px] text-muted">Hours before this date keep the old pay. Pay runs that already exist don&apos;t change; create a draft again to update it.</p>
+          </div>
+        )}
 
         <div className="grid gap-4 sm:grid-cols-3">
           <div>
@@ -263,7 +289,7 @@ export function PersonModal({ open, onClose, employee, locations, departments, p
             <Select value={form.status} onChange={(e) => update("status", e.target.value)}>
               <option value="active">Active</option>
               <option value="inactive">Inactive</option>
-              <option value="archived">Archived</option>
+              {employee?.status === "archived" && <option value="archived">Archived</option>}
             </Select>
           </div>
           <div>
@@ -276,7 +302,7 @@ export function PersonModal({ open, onClose, employee, locations, departments, p
               placeholder={employee ? "Leave blank to keep current" : "4–8 digits"}
               autoComplete="new-password"
             />
-            <p className="mt-1 text-[10px] text-muted">Employees need this PIN to clock in on a paired tablet. It is hashed on the server.</p>
+            <p className="mt-1 text-[11px] text-muted">Employees need this PIN to clock in on a paired tablet. It is hashed on the server.</p>
           </div>
         </div>
 
@@ -303,7 +329,8 @@ export function PersonModal({ open, onClose, employee, locations, departments, p
             {form.create_login && isAdmin && (
               <div className="mt-3">
                 <Label>Temporary password</Label>
-                <Input value={form.password} onChange={(e) => update("password", e.target.value)} />
+                <Input value={form.password} onChange={(e) => update("password", e.target.value)} className="font-mono" autoComplete="off" />
+                <p className="mt-1 text-[11px] text-muted">Copy it now and give it to them; it isn&apos;t shown again. They choose their own when they first sign in.</p>
               </div>
             )}
           </div>

@@ -67,7 +67,7 @@ body {
     @apply rounded-2xl border border-line bg-raised shadow-[0_1px_0_rgba(23,23,18,0.04),0_12px_30px_-24px_rgba(23,23,18,0.45)];
   }
   .eyebrow {
-    @apply text-[10px] font-semibold uppercase tracking-[0.16em] text-muted;
+    @apply text-[11px] font-semibold uppercase tracking-[0.16em] text-muted;
   }
   .label {
     @apply text-[11px] font-semibold uppercase tracking-[0.1em] text-muted;
@@ -75,11 +75,17 @@ body {
   .field {
     @apply h-10 w-full rounded-lg border border-line bg-raised px-3 text-sm text-ink outline-none transition placeholder:text-muted/60 focus:border-ink focus:ring-2 focus:ring-ink/10;
   }
+  .select-field {
+    @apply appearance-none bg-no-repeat;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236f6a5d' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-position: right 0.75rem center;
+    background-size: 1rem;
+  }
   .field-area {
     @apply min-h-24 w-full rounded-lg border border-line bg-raised px-3 py-2.5 text-sm text-ink outline-none transition placeholder:text-muted/60 focus:border-ink focus:ring-2 focus:ring-ink/10;
   }
   .table-head {
-    @apply text-left text-[10px] font-semibold uppercase tracking-[0.12em] text-muted;
+    @apply text-left text-[11px] font-semibold uppercase tracking-[0.12em] text-muted;
   }
   .table-cell {
     @apply border-t border-line px-4 py-3 text-sm;

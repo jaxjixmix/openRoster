@@ -133,7 +133,7 @@ export default function PeoplePage() {
 
       <div className="mb-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard label="Active people" value={active.length} icon={<Users className="size-4" />} tone="sage" />
-        <StatCard label="Full-time" value={fullTime.length} hint={`${active.length - fullTime.length} part-time or contractor`} tone="neutral" />
+        <StatCard label="Full-time" value={fullTime.length} hint={`${active.length - fullTime.length} part-time, casual or contractor`} tone="neutral" />
         <StatCard label="Hourly" value={hourly.length} hint={`${active.length - hourly.length} salaried`} tone="gold" />
         <StatCard
           label="Avg. hourly rate"
@@ -190,12 +190,12 @@ export default function PeoplePage() {
               </div>
               <div>
                 <p className="text-xs font-medium">{emp.expand?.position?.name || "—"}</p>
-                <p className="text-[10px] text-muted">{emp.expand?.department?.name || "Unassigned"}</p>
+                <p className="text-[11px] text-muted">{emp.expand?.department?.name || "Unassigned"}</p>
               </div>
               <p className="text-xs text-muted">{emp.expand?.location?.name || "—"}</p>
               <div>
                 <p className="text-xs">{employmentLabel(emp.employment_type)}</p>
-                <p className="text-[10px] capitalize text-muted">{emp.pay_type || "—"}</p>
+                <p className="text-[11px] capitalize text-muted">{emp.pay_type || "—"}</p>
               </div>
               <p className="text-right font-mono text-xs tabular">
                 {emp.pay_type === "salary" ? money(emp.pay_rate) : money(emp.pay_rate) + "/hr"}

@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ChevronLeft, ChevronRight, Plus, Trash2, TriangleAlert } from "lucide-react";
+import Link from "next/link";
+import { ChevronLeft, ChevronRight, Inbox, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { pb } from "@/lib/pb";
 import { useAuth } from "@/lib/auth";
 import {
@@ -93,7 +94,7 @@ export default function CalendarPage() {
       const dayRequests = requests.filter((request) => {
         const start = request.start_date.slice(0, 10);
         const end = request.end_date.slice(0, 10);
-        return start <= day && end >= day;
+        return request.status !== "denied" && start <= day && end >= day;
       });
       const dayShifts = shifts.filter((shift) => dateInTz(shift.starts_at, tz) === day && shift.employee);
       const blackout = blackouts.find((row) => row.start_date.slice(0, 10) <= day && row.end_date.slice(0, 10) >= day);
@@ -154,9 +155,12 @@ export default function CalendarPage() {
         description="Approved and pending leave, blackout dates and schedule conflicts."
         actions={
           <>
-            <Button variant="outline" size="icon" onClick={() => shiftMonth(-1)}><ChevronLeft className="size-4" /></Button>
+            <Link href="/requests">
+              <Button variant="outline" size="sm" tabIndex={-1}><Inbox className="size-3.5" /> Requests</Button>
+            </Link>
+            <Button variant="outline" size="icon" onClick={() => shiftMonth(-1)} aria-label="Previous month"><ChevronLeft className="size-4" /></Button>
             <Button variant="outline" size="sm" onClick={() => setMonth(today.slice(0, 7))}>This month</Button>
-            <Button variant="outline" size="icon" onClick={() => shiftMonth(1)}><ChevronRight className="size-4" /></Button>
+            <Button variant="outline" size="icon" onClick={() => shiftMonth(1)} aria-label="Next month"><ChevronRight className="size-4" /></Button>
             {isManager && (
               <Button size="sm" onClick={() => { setForm({ ...form, start_date: "", end_date: "" }); setModalOpen(true); }}>
                 <Plus className="size-3.5" /> Blackout
@@ -172,7 +176,7 @@ export default function CalendarPage() {
         <p className="text-sm font-semibold">
           {new Date(monthStart + "T00:00:00").toLocaleDateString(locale, { month: "long", year: "numeric" })}
         </p>
-        <div className="flex items-center gap-3 text-[10px] text-muted">
+        <div className="flex items-center gap-3 text-[11px] text-muted">
           <span className="inline-flex items-center gap-1"><span className="size-2 rounded-full bg-sage" /> Approved</span>
           <span className="inline-flex items-center gap-1"><span className="size-2 rounded-full bg-gold" /> Pending</span>
           <span className="inline-flex items-center gap-1"><span className="size-2 rounded-full bg-danger" /> Conflict</span>
@@ -184,7 +188,7 @@ export default function CalendarPage() {
           <div className="grid grid-cols-7 border-b border-line bg-[#f7f4ec]">
             {Array.from({ length: 7 }, (_, index) => {
               const day = addDaysStr(gridStart, index);
-              return <div key={day} className="px-3 py-2 text-center text-[10px] font-semibold uppercase tracking-[0.1em] text-muted">{weekdayShort(day)}</div>;
+              return <div key={day} className="px-3 py-2 text-center text-[11px] font-semibold uppercase tracking-[0.1em] text-muted">{weekdayShort(day)}</div>;
             })}
           </div>
           <div className="grid grid-cols-7">
@@ -201,7 +205,7 @@ export default function CalendarPage() {
                     {data.conflict && <TriangleAlert className="size-3.5 text-danger" />}
                   </div>
                   {data.blackout && (
-                    <div className="mt-1 rounded bg-[#f7ecd3] px-1.5 py-0.5 text-[9px] font-medium text-[#82621c]">
+                    <div className="mt-1 rounded bg-[#f7ecd3] px-1.5 py-0.5 text-[11px] font-medium text-[#82621c]">
                       {data.blackout.name}
                     </div>
                   )}
@@ -209,14 +213,14 @@ export default function CalendarPage() {
                     {data.requests.slice(0, 3).map((request) => (
                       <div
                         key={request.id}
-                        className={`truncate rounded px-1.5 py-0.5 text-[9px] ${request.status === "approved" ? "bg-[#e5efe7] text-[#2f5c47]" : "bg-[#f7ecd3] text-[#82621c]"}`}
+                        className={`truncate rounded px-1.5 py-0.5 text-[11px] ${request.status === "approved" ? "bg-[#e5efe7] text-[#2f5c47]" : "bg-[#f7ecd3] text-[#82621c]"}`}
                       >
                         {fullName(request.expand?.employee)}
                       </div>
                     ))}
-                    {data.requests.length > 3 && <p className="text-[9px] text-muted">+{data.requests.length - 3} more</p>}
+                    {data.requests.length > 3 && <p className="text-[11px] text-muted">+{data.requests.length - 3} more</p>}
                   </div>
-                  {data.conflict && <p className="mt-1 text-[9px] font-medium text-danger">Cover conflict</p>}
+                  {data.conflict && <p className="mt-1 text-[11px] font-medium text-danger">Cover conflict</p>}
                 </div>
               );
             })}
@@ -232,13 +236,13 @@ export default function CalendarPage() {
               <div key={row.id} className="flex items-center justify-between gap-3 py-2">
                 <div>
                   <p className="text-xs font-medium">{row.name}</p>
-                  <p className="text-[10px] text-muted">
+                  <p className="text-[11px] text-muted">
                     {monthDay(row.start_date.slice(0, 10))} – {monthDay(row.end_date.slice(0, 10))}
                     {row.note ? ` · ${row.note}` : ""}
                   </p>
                 </div>
                 {isManager && (
-                  <button onClick={() => void removeBlackout(row)} className="rounded p-1 text-muted hover:text-danger" title="Delete">
+                  <button onClick={() => void removeBlackout(row)} className="rounded p-1 text-muted hover:text-danger" title="Delete" aria-label={`Delete blackout ${row.name}`}>
                     <Trash2 className="size-3.5" />
                   </button>
                 )}

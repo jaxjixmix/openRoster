@@ -175,14 +175,6 @@ async function main() {
       status: "active",
     });
     employees[p.first.toLowerCase()] = emp;
-    await create("pto_entries", {
-      company: company.id,
-      employee: emp.id,
-      date: `${TODAY} 00:00:00.000Z`,
-      type: "carryover",
-      hours: p.type === "full_time" ? 56 : 24,
-      note: "Opening balance",
-    });
   }
   console.log("Employees:", Object.keys(employees).length);
   await create("notifications", {

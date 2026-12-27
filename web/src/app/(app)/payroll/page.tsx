@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
@@ -104,6 +105,7 @@ export default function PayrollPage() {
         getTimesheets({
           periodStart: `${periodStart} 00:00:00.000Z`,
           periodEnd: `${periodEnd} 23:59:59.999Z`,
+          partial: true,
         }),
       ]);
       setEmployees(emps);
@@ -132,6 +134,8 @@ export default function PayrollPage() {
 
   const approvedCount = sheets.filter((s) => s.status === "approved" || s.status === "paid").length;
   const pendingCount = sheets.filter((s) => s.status !== "approved" && s.status !== "paid").length;
+  const lastWeekEnd = addDaysStr(weekStart(periodEnd, Number(company?.week_start ?? "1")), 6);
+  const lastWeekOpen = lastWeekEnd > periodEnd && lastWeekEnd >= today;
   const selectedPeriod = periods.find((period) => period.id === selectedPeriodId);
 
   async function generatePeriods() {
@@ -168,6 +172,7 @@ export default function PayrollPage() {
   }
 
   async function setRunStatus(run: PayRun, status: "approved" | "paid") {
+    if (status === "paid" && !window.confirm(`Mark this pay run as paid? This locks its timesheets, closes the pay period and tells everyone their statement is ready. Net ${money(run.total_net)}.`)) return;
     setBusy(true);
     try {
       await pb.send("/api/openroster/payroll/status", {
@@ -188,12 +193,8 @@ export default function PayrollPage() {
     if (!reason) return
     setBusy(true)
     try {
-      await pb.collection("pay_runs").update(run.id, {
-        status: "voided",
-        void_reason: reason,
-        voided_at: new Date().toISOString(),
-      })
-      await load()
+      await pb.send("/api/openroster/payroll/status", { method: "POST", body: { run: run.id, status: "voided", reason } })
+      await Promise.all([load(), loadPeriods()])
       toast("Pay run voided. Its stubs and timesheets remain for the audit trail.")
     } catch (err) {
       toast(errorMessage(err), "error")
@@ -204,6 +205,7 @@ export default function PayrollPage() {
 
   async function openRun(run: PayRun) {
     setDetailRun(run);
+    setDetailStubs([]);
     try {
       setDetailStubs(await getPayStubs(run.id));
     } catch (err) {
@@ -246,6 +248,7 @@ export default function PayrollPage() {
                   regular_hours: stub.regular_hours,
                   overtime_hours: stub.overtime_hours,
                   pto_hours: stub.pto_hours,
+                  holiday_hours: stub.holiday_hours,
                   gross_pay: stub.gross_pay,
                   employee_taxes: stub.employee_taxes,
                   employee_deductions: stub.employee_deductions,
@@ -352,6 +355,11 @@ export default function PayrollPage() {
                 </span>
               )}
             </div>
+            {lastWeekOpen && (
+              <p className="border-b border-line px-5 py-3 text-xs text-[#82621c]">
+                The last week of this period runs until {monthDay(lastWeekEnd)}. Approve its timesheets before you approve the pay run, or its hours up to {monthDay(periodEnd)} will be missing.
+              </p>
+            )}
 
             {!preview?.stubs.length ? (
               <div className="p-6">
@@ -380,7 +388,7 @@ export default function PayrollPage() {
                 <div className="divide-y divide-line">
                   {preview.stubs.map((stub) => {
                     const emp = employeeById.get(stub.employee);
-                    const totalHours = stub.regular_hours + stub.overtime_hours + stub.pto_hours;
+                    const totalHours = stub.regular_hours + stub.overtime_hours + stub.pto_hours + stub.holiday_hours;
                     const open = expanded === stub.employee;
                     return (
                       <div key={stub.employee}>
@@ -392,7 +400,7 @@ export default function PayrollPage() {
                             <Avatar name={fullName(emp)} id={stub.employee} size="sm" />
                             <div>
                               <p className="text-xs font-semibold">{fullName(emp)}</p>
-                              <p className="text-[10px] text-muted">{emp?.expand?.position?.name || titleCase(emp?.pay_type || "")}</p>
+                              <p className="text-[11px] text-muted">{emp?.expand?.position?.name || titleCase(emp?.pay_type || "")}</p>
                             </div>
                           </div>
                           <span className="text-right font-mono text-xs tabular text-muted">{hours(totalHours)}</span>
@@ -410,6 +418,7 @@ export default function PayrollPage() {
                                 <Line label="Regular" value={money(stub.regular_pay)} hint={`${hours(stub.regular_hours)}`} />
                                 <Line label="Overtime" value={money(stub.overtime_pay)} hint={`${hours(stub.overtime_hours)}`} />
                                 <Line label="PTO" value={money(stub.pto_pay)} hint={`${hours(stub.pto_hours)}`} />
+                                <Line label="Paid holidays" value={money(stub.holiday_pay)} hint={`${hours(stub.holiday_hours)}`} />
                               </div>
                               <div>
                                 <p className="eyebrow mb-2">Withholdings</p>
@@ -417,7 +426,7 @@ export default function PayrollPage() {
                                   <Line key={line.name} label={line.name} value={`− ${money(line.amount)}`} hint={line.calc === "percent" ? `${line.rate}%` : line.calc.replaceAll("_", " ")} />
                                 ))}
                                 {stub.breakdown.filter((l) => l.employer).length > 0 && (
-                                  <p className="mt-2 text-[10px] text-muted">
+                                  <p className="mt-2 text-[11px] text-muted">
                                     Employer contributions: {money(stub.breakdown.filter((l) => l.employer).reduce((s, l) => s + l.amount, 0))}
                                   </p>
                                 )}
@@ -460,7 +469,7 @@ export default function PayrollPage() {
                       <p className="text-xs font-semibold">{formatDate(run.period_start, "UTC")} – {formatDate(run.period_end, "UTC")}</p>
                       <Badge tone={run.status === "paid" ? "success" : run.status === "approved" ? "sage" : run.status === "voided" ? "neutral" : "warning"}>{run.status}</Badge>
                     </div>
-                    <p className="mt-0.5 text-[10px] text-muted">
+                    <p className="mt-0.5 text-[11px] text-muted">
                       {run.pay_date ? `Pay date ${formatDate(run.pay_date, "UTC")} · ` : ""}Net {money(run.total_net)} · Gross {money(run.total_gross)}
                       {run.void_reason ? ` · ${run.void_reason}` : ""}
                     </p>
@@ -500,7 +509,7 @@ export default function PayrollPage() {
               <div key={rule.id} className="flex items-center gap-3 px-5 py-3">
                 <div className="flex-1">
                   <p className="text-xs font-medium">{rule.name}</p>
-                  <p className="text-[10px] text-muted">{titleCase(rule.type)} · {rule.calc.replaceAll("_", " ")} · {rule.employer ? "employer" : "employee"}</p>
+                  <p className="text-[11px] text-muted">{titleCase(rule.type)} · {rule.calc.replaceAll("_", " ")} · {rule.employer ? "employer" : "employee"}</p>
                 </div>
                 <span className="font-mono text-xs tabular">{rule.calc === "percent" ? `${rule.rate}%` : money(rule.rate)}</span>
                 <Badge tone={rule.active ? "success" : "neutral"}>{rule.active ? "Active" : "Off"}</Badge>
@@ -541,6 +550,8 @@ export default function PayrollPage() {
                   employee_deductions: stub.employee_deductions || 0,
                   employer_taxes: stub.employer_taxes || 0,
                   net_pay: stub.net_pay || 0,
+                  holiday_hours: stub.holiday_hours || 0,
+                  holiday_pay: stub.holiday_pay || 0,
                 })))}
                 disabled={!detailStubs.length}
               >
@@ -576,11 +587,13 @@ export default function PayrollPage() {
                         regular: stub.regular_hours || 0,
                         overtime: stub.overtime_hours || 0,
                         pto: stub.pto_hours || 0,
+                        holiday: stub.holiday_hours || 0,
                       },
                       pay: {
                         regular: stub.regular_pay || 0,
                         overtime: stub.overtime_pay || 0,
                         pto: stub.pto_pay || 0,
+                        holiday: stub.holiday_pay || 0,
                         gross: stub.gross_pay || 0,
                         employee_taxes: stub.employee_taxes || 0,
                         employee_deductions: stub.employee_deductions || 0,
@@ -617,15 +630,18 @@ export default function PayrollPage() {
             </div>
             <div className="mt-4 divide-y divide-line rounded-xl border border-line">
               {detailStubs.map((stub) => (
-                <div key={stub.id} className="flex items-center justify-between px-4 py-2.5">
-                  <div>
+                <div key={stub.id} className="flex items-center gap-4 px-4 py-2.5">
+                  <div className="flex-1">
                     <p className="text-xs font-medium">{fullName(stub.expand?.employee)}</p>
-                    <p className="text-[10px] text-muted">{hours((stub.regular_hours || 0) + (stub.overtime_hours || 0) + (stub.pto_hours || 0))}</p>
+                    <p className="text-[11px] text-muted">{hours((stub.regular_hours || 0) + (stub.overtime_hours || 0) + (stub.pto_hours || 0) + (stub.holiday_hours || 0))}</p>
                   </div>
                   <div className="text-right">
                     <p className="font-mono text-xs">{money(stub.net_pay)}</p>
-                    <p className="text-[10px] text-muted">net · {money(stub.gross_pay)} gross</p>
+                    <p className="text-[11px] text-muted">net · {money(stub.gross_pay)} gross</p>
                   </div>
+                  <Link href={`/payroll/stub/${stub.id}`} className="text-xs font-medium text-accent hover:text-accent-deep">
+                    Pay stub
+                  </Link>
                 </div>
               ))}
             </div>

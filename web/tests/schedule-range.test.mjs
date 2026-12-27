@@ -9,7 +9,7 @@ test("day view is one day", () => {
   assert.deepEqual(range.days, ["2026-11-04"]);
 });
 
-test("week, two-week and four-week views start on Monday", () => {
+test("week and two-week views start on Monday", () => {
   const week = scheduleRange("2026-11-04", "week", 1);
   assert.equal(week.start, "2026-11-02");
   assert.equal(week.end, "2026-11-09");
@@ -19,11 +19,6 @@ test("week, two-week and four-week views start on Monday", () => {
   assert.equal(two.start, "2026-11-02");
   assert.equal(two.end, "2026-11-16");
   assert.equal(two.days.length, 14);
-
-  const four = scheduleRange("2026-11-04", "4weeks", 1);
-  assert.equal(four.start, "2026-11-02");
-  assert.equal(four.end, "2026-11-30");
-  assert.equal(four.days.length, 28);
 });
 
 test("month view covers whole calendar weeks", () => {

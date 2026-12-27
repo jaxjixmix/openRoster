@@ -4,6 +4,49 @@ All notable changes to OpenRoster are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses
 pre-1.0 prerelease versions while the payroll boundary remains alpha.
 
+## [Unreleased]
+
+### Added
+- Schedule rebuilt around four views: **Day** (people by hour), **Week** and **2 weeks** (people by day) and **Month** (calendar). Phones get a day-by-day list and a compact month calendar.
+- Drag a shift onto another person or the open row to reassign it, not only onto another day.
+- Overnight shifts can be entered in the shift dialog; an end time before the start means the next day.
+- Every dropdown is now one shared, keyboard-friendly control: lists of eight or more get a search box, and long lists draw only the rows in view.
+- Rate changes ask for a start date and keep a history (`pay_rates`).
+- Archiving asks for the last day worked. New **Casual** employment type.
+- The dashboard lists swaps awaiting approval, and swaps show accepted ones first for managers.
+- Punch corrections cover break start and break end; pay runs link to each pay stub; settings and setup offer every time zone.
+
+### Changed
+- The four-week schedule view is replaced by Month. Old links open the week view.
+- Generated timesheets count only shifts that have ended. The time clock and dashboard leave breaks out of worked hours.
+- Next.js 16.4.4 → 16.5.3 (security fix).
+
+### Security
+- New logins get a random temporary password instead of the public demo one, and everyone chooses their own at first sign-in. Accounts still using the demo password outside a demo workspace must change it.
+- Archiving someone ends their session, blocks sign-in and clock-in, and opens their future shifts. The upgrade does the same for people already archived.
+
+### Fixed
+- **Pay:** approved hours of people who left were dropped from payroll, and salaries were not prorated to the last day.
+- **Pay:** hours approved after a pay run was drafted were locked as paid without being on a pay stub. A draft that no longer matches must be created again, and hours can't be approved into a period whose run is already approved or paid.
+- **Pay:** with monthly or semimonthly pay, a week crossing the period boundary was left out of both pay runs. Each run now pays the days inside its period. Runs already paid don't change: void and recreate one to pick up the days it missed.
+- **Leave:** a starting balance, a balance edited on a profile and the **Adjust** button did not reach both the ledger and the balance, and leave beyond the balance left it unchanged. Balances now follow the ledger and can go below zero. The upgrade corrects existing ones.
+- Reports and Timesheets costed past weeks at today's rate.
+- **Pay:** a raise recalculated unpaid weeks already worked. Hours now keep the rate of their day.
+- **Pay:** paid holidays added nothing to timesheets or payroll.
+- **Pay:** timesheets stopped at 300 people and payroll at 500. Those limits are gone, along with the ones in auto-fill, copy week, forecast and kiosk.
+- A second person without a login could not be added; a failed save left an unused login behind.
+- Voiding a paid run from the Payroll page left its timesheets and pay period locked.
+- **Pay:** evening work was counted twice when a clock-in and its shift fell on different UTC dates. Punches now count once, on the local day of the shift.
+- **Pay:** a biweekly pay run used only one of a person's two weekly timesheets.
+- **Pay:** leave spanning two weeks was paid in full in both, and unpaid leave was paid.
+- Weekly overtime now respects a week that starts on Sunday.
+- Auto-fill, Copy week and templates placed evening shifts on the wrong day or missed clashes; availability ignored the part of a shift after midnight.
+- Typing in a dialog lost focus after each re-render; clearing a date crashed Reports and Forecast; the dashboard's Add shift link did nothing.
+- People still clocked in from the day before showed as clocked out.
+- Punches added for an earlier day were checked against the latest punch instead of the one before them.
+
+Timesheets that were already submitted or approved are not recalculated. Regenerate open ones to pick up the pay fixes.
+
 ## [0.12.0-alpha] — 2026-12-15
 
 ### Security

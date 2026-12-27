@@ -217,7 +217,7 @@ export default function ForecastPage() {
       <div className="mb-5 flex flex-wrap items-end gap-3">
         <div>
           <Label>Week starting</Label>
-          <Input type="date" value={anchor} onChange={(e) => setAnchor(e.target.value)} className="h-9 w-40" />
+          <Input type="date" value={anchor} onChange={(e) => e.target.value && setAnchor(e.target.value)} className="h-9 w-40" />
         </div>
         <div className="w-48">
           <Label>Covers per person / 8h shift</Label>
@@ -237,7 +237,7 @@ export default function ForecastPage() {
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
         {days.map((date, index) => (
           <div key={date} className="panel p-3">
-            <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-muted">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted">
               {weekdayShort(date)} {Number(date.slice(8))}
             </p>
             <Input
@@ -256,6 +256,14 @@ export default function ForecastPage() {
           </div>
         ))}
       </div>
+
+      {!result && (
+        <p className="mt-4 text-sm text-muted">
+          {hasCovers
+            ? "Press Recommend to see how many people each day needs and what it costs."
+            : "Enter the customers you expect on at least one day, then press Recommend."}
+        </p>
+      )}
 
       {result && (
         <div className="mt-6 space-y-4">
@@ -283,7 +291,7 @@ export default function ForecastPage() {
                 <div key={day.date} className="flex flex-col gap-1 px-5 py-3 sm:flex-row sm:items-center sm:gap-4">
                   <div className="w-36 shrink-0">
                     <p className="text-xs font-medium">{weekdayShort(day.date)} {Number(day.date.slice(8))}</p>
-                    <p className="text-[10px] text-muted">{day.covers} covers</p>
+                    <p className="text-[11px] text-muted">{day.covers} covers</p>
                   </div>
                   <div className="flex flex-1 flex-wrap items-baseline gap-x-4 gap-y-1">
                     <Badge tone={day.headcount ? "sage" : "neutral"}>{day.headcount} people</Badge>

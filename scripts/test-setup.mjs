@@ -13,6 +13,8 @@ const PB = path.join(PB_DIR, "pocketbase");
 const DATA = path.join(PB_DIR, ".test-setup-data");
 const PORT = Number(process.env.TEST_SETUP_PORT || 18098);
 const BASE = `http://127.0.0.1:${PORT}`;
+const SUPER_EMAIL = "admin@openroster.local";
+const SUPER_PASSWORD = "test-superuser-password";
 
 let server = null;
 
@@ -51,6 +53,7 @@ async function main() {
   if (!fs.existsSync(PB)) throw new Error("PocketBase binary missing. Run `make pb`.");
   fs.rmSync(DATA, { recursive: true, force: true });
   run(PB, ["migrate", "up", "--dir=.test-setup-data"]);
+  run(PB, ["superuser", "upsert", SUPER_EMAIL, SUPER_PASSWORD, "--dir=.test-setup-data"]);
 
   server = spawn(PB, ["serve", `--http=127.0.0.1:${PORT}`, "--dir=.test-setup-data"], {
     cwd: PB_DIR,
@@ -105,6 +108,14 @@ async function main() {
     const periods = await request("/api/collections/pay_periods/records?perPage=200", { token });
     assert.ok(periods.data.items.length > 0, "setup generates pay periods");
     console.log("PASS setup admin bootstrap and pay periods");
+
+    // A login left over from an earlier version, still on the published demo password.
+    const superuser = await request("/api/collections/_superusers/auth-with-password", { method: "POST", body: { identity: SUPER_EMAIL, password: SUPER_PASSWORD } });
+    const demoPassword = "OpenRoster123!";
+    await request("/api/collections/users/records", { method: "POST", token: superuser.data.token, body: { email: "old@example.com", password: demoPassword, passwordConfirm: demoPassword, role: "employee" } });
+    const oldLogin = await request("/api/collections/users/auth-with-password", { method: "POST", body: { identity: "old@example.com", password: demoPassword } });
+    assert.equal(oldLogin.data.record?.must_change_password, true, "the demo password must be replaced outside the demo");
+    console.log("PASS demo password is not accepted for keeps");
 
     const again = await request("/api/openroster/setup", {
       method: "POST",

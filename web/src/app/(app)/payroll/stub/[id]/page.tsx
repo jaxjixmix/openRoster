@@ -57,7 +57,7 @@ export default function PayStubPage() {
       <div className="panel-raised overflow-hidden">
         <div className="flex items-start justify-between border-b border-line px-8 py-6">
           <div>
-            <p className="text-[10px] uppercase tracking-[0.16em] text-muted">Pay statement</p>
+            <p className="text-[11px] uppercase tracking-[0.16em] text-muted">Pay statement</p>
             <h1 className="mt-1 text-2xl font-semibold tracking-tight">{company?.name || "OpenRoster"}</h1>
             <p className="mt-1 text-xs text-muted">{company?.address || ""}</p>
           </div>
@@ -91,6 +91,7 @@ export default function PayStubPage() {
             <Row label={`Regular · ${hours(stub.regular_hours)}`} value={money(stub.regular_pay)} />
             <Row label={`Overtime · ${hours(stub.overtime_hours)}`} value={money(stub.overtime_pay)} />
             <Row label={`PTO · ${hours(stub.pto_hours)}`} value={money(stub.pto_pay)} />
+            {!!stub.holiday_hours && <Row label={`Paid holidays · ${hours(stub.holiday_hours)}`} value={money(stub.holiday_pay)} />}
             <Row label="Gross pay" value={money(stub.gross_pay)} strong />
           </div>
           <div>
@@ -115,7 +116,7 @@ export default function PayStubPage() {
           </div>
         )}
 
-        <div className="border-t border-line bg-[#f7f4ec] px-8 py-4 text-[10px] leading-relaxed text-muted">
+        <div className="border-t border-line bg-[#f7f4ec] px-8 py-4 text-[11px] leading-relaxed text-muted">
           Alpha software. This statement is a preview generated from approved hours and configured rates.
           It is not a tax document and may not match a payroll provider. Keep the original records for audit.
           Generated for {formatDate(new Date().toISOString(), tz)}.

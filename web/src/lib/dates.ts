@@ -11,6 +11,12 @@ import { enUS, enGB, enAU, fr, de, es, ptBR, type Locale } from "date-fns/locale
 
 export const DEFAULT_TZ = "America/Los_Angeles";
 
+// Always offers the saved value: browsers may list a zone under another alias.
+export function timezones(current: string): string[] {
+  const zones = Intl.supportedValuesOf("timeZone");
+  return zones.includes(current) || !current ? zones : [current, ...zones];
+}
+
 const LOCALES: Record<string, Locale> = { "en-US": enUS, "en-GB": enGB, "en-AU": enAU, "fr-FR": fr, "de-DE": de, "es-ES": es, "pt-BR": ptBR };
 let currentLocale = enUS;
 
@@ -51,7 +57,7 @@ export function weekdayLong(date: string): string {
   return format(parseISO(date + "T00:00:00"), "EEEE", { locale: currentLocale });
 }
 
-export type ScheduleView = "day" | "week" | "2weeks" | "4weeks" | "month";
+export type ScheduleView = "day" | "week" | "2weeks" | "month";
 
 export interface ScheduleRange {
   start: string;
@@ -81,7 +87,7 @@ export function scheduleRange(anchor: string, view: ScheduleView, weekStartsOn =
     for (let day = start; day < end; day = addDaysStr(day, 1)) days.push(day);
     return { start, end, days };
   }
-  const length = view === "week" ? 7 : view === "2weeks" ? 14 : 28;
+  const length = view === "week" ? 7 : 14;
   const start = weekStart(anchor, weekStartsOn);
   const end = addDaysStr(start, length);
   const days: string[] = [];

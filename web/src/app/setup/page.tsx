@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { ArrowRight, Building2, Check, ShieldAlert } from "lucide-react";
 import { pb } from "@/lib/pb";
 import { useAuth } from "@/lib/auth";
+import { timezones } from "@/lib/dates";
 import { Button, ErrorNote, Input, Label, Select } from "@/components/ui";
 
 interface SetupStatus {
@@ -93,7 +94,7 @@ export default function SetupPage() {
             <span className="rounded-[2px] bg-[#14140f]" />
           </span>
           <span className="text-sm font-semibold tracking-tight">OpenRoster</span>
-          <span className="ml-auto rounded-full border border-white/15 px-2.5 py-1 text-[10px] uppercase tracking-[0.14em] text-[#b9b3a3]">
+          <span className="ml-auto rounded-full border border-white/15 px-2.5 py-1 text-[11px] uppercase tracking-[0.14em] text-[#b9b3a3]">
             Alpha
           </span>
         </div>
@@ -176,8 +177,8 @@ export default function SetupPage() {
               <div>
                 <Label>Timezone</Label>
                 <Select value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })}>
-                  {["America/Los_Angeles", "America/Denver", "America/Chicago", "America/New_York", "Europe/London", "Europe/Berlin", "Asia/Singapore", "Australia/Sydney"].map((tz) => (
-                    <option key={tz} value={tz}>{tz.replace("_", " ")}</option>
+                  {timezones(form.timezone).map((tz) => (
+                    <option key={tz} value={tz}>{tz.replaceAll("_", " ")}</option>
                   ))}
                 </Select>
               </div>

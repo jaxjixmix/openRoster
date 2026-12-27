@@ -10,6 +10,7 @@ import type {
   ManagerKioskPinStatus,
   KioskDevice,
   PayPeriod,
+  PayRate,
   PayRule,
   PtoEntry,
   PayRun,
@@ -87,6 +88,16 @@ export async function getPunchesBetween(
   });
 }
 
+// Newest first: enough history to find an open clock-in from before today.
+export async function getRecentPunches(employeeId: string): Promise<Punch[]> {
+  const page = await pb.collection("punches").getList<Punch>(1, 100, {
+    filter: pb.filter("employee = {:employee}", { employee: employeeId }),
+    expand: "employee,location",
+    sort: "-punched_at",
+  });
+  return page.items;
+}
+
 export async function getTimeOff(opts: {
   employee?: string;
   status?: string;
@@ -113,6 +124,8 @@ export async function getTimesheets(opts: {
   periodStart?: string;
   periodEnd?: string;
   status?: string;
+  /** Also weeks that are only partly inside the period. */
+  partial?: boolean;
 } = {}): Promise<Timesheet[]> {
   const conditions: string[] = [];
   const params: Record<string, string> = {};
@@ -121,11 +134,11 @@ export async function getTimesheets(opts: {
     params.employee = opts.employee;
   }
   if (opts.periodStart) {
-    conditions.push("period_start >= {:start}");
+    conditions.push(opts.partial ? "period_end >= {:start}" : "period_start >= {:start}");
     params.start = pbDate(opts.periodStart);
   }
   if (opts.periodEnd) {
-    conditions.push("period_end <= {:end}");
+    conditions.push(opts.partial ? "period_start <= {:end}" : "period_end <= {:end}");
     params.end = pbDate(opts.periodEnd);
   }
   if (opts.status) {
@@ -219,6 +232,15 @@ export async function getPayStubs(runId: string): Promise<PayStub[]> {
 
 export async function getPayRules(): Promise<PayRule[]> {
   return pb.collection("pay_rules").getFullList<PayRule>({ sort: "name" });
+}
+
+// Rate changes by employee, oldest first.
+export async function getPayRates(): Promise<Map<string, PayRate[]>> {
+  const byEmployee = new Map<string, PayRate[]>();
+  for (const row of await pb.collection("pay_rates").getFullList<PayRate>({ sort: "effective_from" })) {
+    byEmployee.set(row.employee, [...(byEmployee.get(row.employee) || []), row]);
+  }
+  return byEmployee;
 }
 
 export async function getPtoEntries(employeeId: string): Promise<PtoEntry[]> {
