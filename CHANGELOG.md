@@ -28,6 +28,7 @@ pre-1.0 prerelease versions while the payroll boundary remains alpha.
 ### Fixed
 - **Pay:** approved hours of people who left were dropped from payroll, and salaries were not prorated to the last day.
 - **Pay:** hours approved after a pay run was drafted were locked as paid without being on a pay stub. A draft that no longer matches must be created again, and hours can't be approved into a period whose run is already approved or paid.
+- **Pay:** with monthly or semimonthly pay, a week crossing the period boundary was left out of both pay runs. Each run now pays the days inside its period. Runs already paid don't change: void and recreate one to pick up the days it missed.
 - **Leave:** a starting balance, a balance edited on a profile and the **Adjust** button did not reach both the ledger and the balance, and leave beyond the balance left it unchanged. Balances now follow the ledger and can go below zero. The upgrade corrects existing ones.
 - Reports and Timesheets costed past weeks at today's rate.
 - **Pay:** a raise recalculated unpaid weeks already worked. Hours now keep the rate of their day.

@@ -124,6 +124,8 @@ export async function getTimesheets(opts: {
   periodStart?: string;
   periodEnd?: string;
   status?: string;
+  /** Also weeks that are only partly inside the period. */
+  partial?: boolean;
 } = {}): Promise<Timesheet[]> {
   const conditions: string[] = [];
   const params: Record<string, string> = {};
@@ -132,11 +134,11 @@ export async function getTimesheets(opts: {
     params.employee = opts.employee;
   }
   if (opts.periodStart) {
-    conditions.push("period_start >= {:start}");
+    conditions.push(opts.partial ? "period_end >= {:start}" : "period_start >= {:start}");
     params.start = pbDate(opts.periodStart);
   }
   if (opts.periodEnd) {
-    conditions.push("period_end <= {:end}");
+    conditions.push(opts.partial ? "period_start <= {:end}" : "period_end <= {:end}");
     params.end = pbDate(opts.periodEnd);
   }
   if (opts.status) {

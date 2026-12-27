@@ -197,6 +197,33 @@ async function checkPeopleAndPay({ token, company, location, su }) {
   for (const who of [early, late, tooLate]) assert.equal(again.find((stub) => stub.employee === who.id).gross_pay, 120);
   console.log("PASS late approvals are never skipped");
 
+  // A week split by a month end: Mon 29 June to Sun 5 July 2026 is paid by day in two runs.
+  const split = await person("Split");
+  const [june, july] = [["2026-06-01", "2026-06-30"], ["2026-07-01", "2026-07-31"]];
+  const lateJune = await person("LateJune");
+  for (const day of ["2026-06-29", "2026-06-30", "2026-07-01"]) for (const who of [split, lateJune]) assert.ok((await shift(who.id, day)).ok, "split week shift");
+  const splitSheet = () => sheetFor(split.id, "2026-06-29");
+  const payFor = async (period) => (await preview(...period)).stubs.find((stub) => stub.employee === split.id)?.gross_pay;
+  const runFor = async ([period_start, period_end]) => ok(await post("/api/openroster/payroll/run", { period_start, period_end }), "run").run.id;
+  const settle = async (id) => { ok(await setRun(id, "approved"), "approve"); ok(await setRun(id, "paid"), "pay"); };
+  await generate("2026-06-29", "2026-07-05");
+  await approve([(await splitSheet()).id]);
+  assert.deepEqual([await payFor(june), await payFor(july)], [240, 120], "each month pays its own days");
+  const juneRun = await runFor(june);
+  await settle(juneRun);
+  assert.equal((await splitSheet()).status, "approved", "July's days are still to be paid");
+  const lateSplit = await sheetFor(lateJune.id, "2026-06-29");
+  assert.match((await post("/api/openroster/timesheets/approve", { ids: [lateSplit.id] })).data.message, /already paid/, "June would miss these hours");
+  assert.equal(await payFor(july), 120);
+  await settle(await runFor(july));
+  assert.equal((await splitSheet()).status, "paid");
+  ok(await setRun(juneRun, "voided"), "void June");
+  assert.equal((await splitSheet()).status, "approved");
+  assert.equal(await payFor(june), 240, "June can be paid again");
+  await settle(await runFor(june));
+  assert.equal((await splitSheet()).status, "paid");
+  console.log("PASS weeks split between two pay periods");
+
   const rested = await person("Rested", { pto_balance_hours: 40 });
   const balance = async () => (await request(`/api/collections/employees/records/${rested.id}`, { token })).data.pto_balance_hours;
   const leave = async (hours) => ok(await post("/api/collections/time_off_requests/records", { employee: rested.id, type: "vacation", status: "approved", start_date: "2026-05-04 00:00:00.000Z", end_date: "2026-05-04 00:00:00.000Z", hours }), "leave");
