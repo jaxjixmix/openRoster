@@ -38,6 +38,7 @@ routerAdd("POST", "/api/openroster/clock", (e) => {
   const allowedTypes = ["in", "out", "break_start", "break_end"]
   if (!allowedTypes.includes(body.type)) return h.bad(e, "Unknown punch type.")
   const type = body.type
+  if (type === "in" && employee.getString("status") !== "active") return h.bad(e, "This person is no longer active, so they can't clock in.", 403)
 
   let punchedAt = new Date()
   if (body.punched_at) {
@@ -123,8 +124,8 @@ routerAdd("POST", "/api/openroster/clock", (e) => {
 
   const offsetMinutes = Number(body.offset_minutes || 0)
   const localDay = new Date(punchedAt.getTime() + offsetMinutes * 60000).toISOString().slice(0, 10)
-  const dayStart = new Date(Date.parse(localDay + "T00:00:00Z") - offsetMinutes * 60000).toISOString()
-  const dayEnd = new Date(Date.parse(localDay + "T00:00:00Z") + 86400000 - offsetMinutes * 60000).toISOString()
+  const dayStart = h.kioskTimestamp(Date.parse(localDay + "T00:00:00Z") - offsetMinutes * 60000)
+  const dayEnd = h.kioskTimestamp(Date.parse(localDay + "T00:00:00Z") + 86400000 - offsetMinutes * 60000)
   const todays = e.app.findRecordsByFilter(
     "punches",
     "employee = {:employee} && punched_at >= {:start} && punched_at < {:end}",
@@ -185,7 +186,7 @@ routerAdd("POST", "/api/openroster/schedule/auto", (e) => {
   const weekEnd = h.addDays(weekStart, 7)
   const weekStartMs = new Date(weekStart + "T00:00:00Z").getTime()
 
-  let filter = "company = {:company} && starts_at >= {:start} && starts_at < {:end} && employee = ''"
+  let filter = "company = {:company} && employee = '' && " + h.shiftDayFilter()
   let params = {
     company: company.id,
     start: weekStart + " 00:00:00.000Z",
@@ -195,7 +196,7 @@ routerAdd("POST", "/api/openroster/schedule/auto", (e) => {
     filter += " && location = {:location}"
     params.location = body.location
   }
-  const shifts = e.app.findRecordsByFilter("shifts", filter, "starts_at", 500, 0, params)
+  const shifts = e.app.findRecordsByFilter("shifts", filter, "starts_at", 0, 0, params)
 
   let empFilter = "company = {:company} && status = 'active'"
   let empParams = { company: company.id }
@@ -203,12 +204,12 @@ routerAdd("POST", "/api/openroster/schedule/auto", (e) => {
     empFilter += " && (location = {:location} || location = '')"
     empParams.location = body.location
   }
-  const employees = e.app.findRecordsByFilter("employees", empFilter, "first_name", 300, 0, empParams)
+  const employees = e.app.findRecordsByFilter("employees", empFilter, "first_name", 0, 0, empParams)
   const availability = e.app.findRecordsByFilter(
     "availability",
     "employee.company = {:company}",
     "weekday",
-    1000,
+    0,
     0,
     { company: company.id }
   )
@@ -221,9 +222,9 @@ routerAdd("POST", "/api/openroster/schedule/auto", (e) => {
 
   const assigned = e.app.findRecordsByFilter(
     "shifts",
-    "company = {:company} && starts_at >= {:start} && starts_at < {:end} && employee != ''",
+    "company = {:company} && employee != '' && " + h.shiftDayFilter(),
     "starts_at",
-    1000,
+    0,
     0,
     {
       company: company.id,
@@ -232,14 +233,15 @@ routerAdd("POST", "/api/openroster/schedule/auto", (e) => {
     }
   )
 
+  const slot = (s) => ({ startMs: h.toMs(s.getString("starts_at")), endMs: h.toMs(s.getString("ends_at")), date: h.shiftDate(s) })
   const hoursByEmployee = {}
   const shiftsByEmployee = {}
   assigned.forEach((s) => {
     const id = s.getString("employee")
-    const hours = (h.toMs(s.getString("ends_at")) - h.toMs(s.getString("starts_at"))) / 3600000
+    const hours = Math.max(0, (h.toMs(s.getString("ends_at")) - h.toMs(s.getString("starts_at"))) / 3600000 - (s.getFloat("break_minutes") || 0) / 60)
     hoursByEmployee[id] = (hoursByEmployee[id] || 0) + hours
     if (!shiftsByEmployee[id]) shiftsByEmployee[id] = []
-    shiftsByEmployee[id].push(s)
+    shiftsByEmployee[id].push(slot(s))
   })
 
   const timeOffCache = {}
@@ -249,6 +251,23 @@ routerAdd("POST", "/api/openroster/schedule/auto", (e) => {
     }
     return timeOffCache[employeeId]
   }
+
+  const certCache = {}
+  const certErrorFor = (employeeId, positionId) => {
+    if (!positionId) return null
+    const key = employeeId + "|" + positionId
+    if (certCache[key] === undefined) certCache[key] = h.certificationError(e.app, employeeId, positionId)
+    return certCache[key]
+  }
+
+  // Read each person once: with a large team these fields are compared for every open shift.
+  const people = employees.filter((emp) => emp.getString("pay_type") !== "salary").map((emp) => ({
+    id: emp.id,
+    location: emp.getString("location"),
+    department: emp.getString("department"),
+    position: emp.getString("position"),
+    maxHours: emp.getFloat("max_weekly_hours") || 40,
+  }))
 
   const unfilled = []
   let totalAssigned = 0
@@ -260,57 +279,54 @@ routerAdd("POST", "/api/openroster/schedule/auto", (e) => {
     const hours = Math.max(0, (endMs - startMs) / 3600000 - (shift.getFloat("break_minutes") || 0) / 60)
     if (hours <= 0) return
 
-    const dayIndex = Math.floor((startMs - weekStartMs) / 86400000)
+    const shiftDate = h.shiftDate(shift)
+    const dayIndex = Math.round((Date.parse(shiftDate + "T00:00:00Z") - weekStartMs) / 86400000)
     const localStartMs = startMs + offsetFor(dayIndex) * 60000
     const localEndMs = endMs + offsetFor(dayIndex) * 60000
-    const weekday = new Date(localStartMs).getUTCDay()
+    const weekday = new Date(shiftDate + "T00:00:00Z").getUTCDay()
     const localStart = (((localStartMs % 86400000) + 86400000) % 86400000) / 60000
     const localEnd = (((localEndMs % 86400000) + 86400000) % 86400000) / 60000
-    const shiftDate = new Date(localStartMs).toISOString().slice(0, 10)
 
     let best = null
     let bestScore = -Infinity
     let reason = "No eligible employee"
 
-    employees.forEach((emp) => {
-      if (emp.getString("pay_type") === "salary") return
-      if (shift.getString("location") && emp.getString("location") && emp.getString("location") !== shift.getString("location")) return
-      const certError = h.certificationError(e.app, emp.id, shift.getString("position"))
-      if (certError) { reason = certError; return }
+    const location = shift.getString("location")
+    const department = shift.getString("department")
+    const position = shift.getString("position")
+    people.forEach((emp) => {
+      if (location && emp.location && emp.location !== location) return
+
+      const empShifts = shiftsByEmployee[emp.id] || []
+      if (empShifts.some((s) => h.overlaps(startMs, endMs, s.startMs, s.endMs))) return
+
+      const booked = hoursByEmployee[emp.id] || 0
+      if (booked + hours > emp.maxHours) {
+        reason = "Weekly hour caps reached"
+        return
+      }
+
+      const windows = availabilityByEmployee[emp.id] || []
+      if (windows.length && !h.availabilityCovers(windows, weekday, localStart, localEnd)) {
+        reason = "No one is available for this window"
+        return
+      }
 
       const off = timeOffFor(emp.id).some((r) => {
         return shiftDate >= h.isoDate(r.getString("start_date")) && shiftDate <= h.isoDate(r.getString("end_date"))
       })
       if (off) { reason = "Eligible staff are on approved leave"; return }
 
-      const empShifts = shiftsByEmployee[emp.id] || []
-      const clash = empShifts.some((s) => h.overlaps(startMs, endMs, h.toMs(s.getString("starts_at")), h.toMs(s.getString("ends_at"))))
-      if (clash) return
-
-      const maxHours = emp.getFloat("max_weekly_hours") || 40
-      if ((hoursByEmployee[emp.id] || 0) + hours > maxHours) {
-        reason = "Weekly hour caps reached"
-        return
-      }
-
-      const windows = availabilityByEmployee[emp.id] || []
-      const dayWindows = windows.filter((w) => parseInt(w.getString("weekday"), 10) === weekday)
-      if (windows.length) {
-        const covered = dayWindows.some((w) => {
-          return h.minutesOfDay(w.getString("start_time")) <= localStart && h.minutesOfDay(w.getString("end_time")) >= localEnd
-        })
-        if (!covered) { reason = "No one is available for this window"; return }
-      }
+      const certError = certErrorFor(emp.id, position)
+      if (certError) { reason = certError; return }
 
       let score = 0
-      const empPosition = emp.getString("position")
-      if (shift.getString("position") && empPosition === shift.getString("position")) score += 100
-      if (shift.getString("department") && emp.getString("department") === shift.getString("department")) score += 30
-      if (shift.getString("location") && emp.getString("location") === shift.getString("location")) score += 20
-      score -= (hoursByEmployee[emp.id] || 0) * 2
-      if ((hoursByEmployee[emp.id] || 0) + hours > 35) score -= 25
-      const sameDay = empShifts.some((s) => h.isoDate(s.getString("starts_at")) === h.isoDate(shift.getString("starts_at")))
-      if (sameDay) score += 5
+      if (position && emp.position === position) score += 100
+      if (department && emp.department === department) score += 30
+      if (location && emp.location === location) score += 20
+      score -= booked * 2
+      if (booked + hours > 35) score -= 25
+      if (empShifts.some((s) => s.date === shiftDate)) score += 5
 
       if (score > bestScore) {
         bestScore = score
@@ -326,7 +342,7 @@ routerAdd("POST", "/api/openroster/schedule/auto", (e) => {
     shift.set("employee", best.id)
     shift.set("source", "auto")
     txApp.save(shift)
-    shiftsByEmployee[best.id] = (shiftsByEmployee[best.id] || []).concat([shift])
+    shiftsByEmployee[best.id] = (shiftsByEmployee[best.id] || []).concat([slot(shift)])
     hoursByEmployee[best.id] = (hoursByEmployee[best.id] || 0) + hours
     totalAssigned++
     })
@@ -352,11 +368,20 @@ routerAdd("POST", "/api/openroster/timesheets/generate", (e) => {
 
   const employees = e.app.findRecordsByFilter(
     "employees",
-    "company = {:company} && status = 'active'",
+    "company = {:company} && (status = 'active' || termination_date = '' || termination_date >= {:start})",
     "first_name",
-    300,
     0,
-    { company: company.id }
+    0,
+    { company: company.id, start: startDate + " 00:00:00.000Z" }
+  )
+  const rates = h.rateHistory(e.app, company.id)
+  const holidays = e.app.findRecordsByFilter(
+    "holidays",
+    "company = {:company} && paid = true && date >= {:start} && date <= {:end}",
+    "date",
+    0,
+    0,
+    { company: company.id, start: startDate + " 00:00:00.000Z", end: endDate + " 23:59:59.999Z" }
   )
 
   const weeklyLimit = company.getFloat("overtime_weekly_hours") || 40
@@ -365,37 +390,75 @@ routerAdd("POST", "/api/openroster/timesheets/generate", (e) => {
 
   e.app.runInTransaction((txApp) => {
     employees.forEach((emp) => {
-      if (emp.getString("pay_type") === "salary") return
-      const punches = h.workedMinutesByDay(txApp, emp.id, startDate, endDate, company.getFloat("punch_rounding_minutes") || 0)
-      const shifts = txApp.findRecordsByFilter(
+      const salariedOn = (day) => h.rateOn(rates[emp.id], emp, day).salary
+      if (salariedOn(startDate) && salariedOn(endDate)) return
+      const nearby = txApp.findRecordsByFilter(
         "shifts",
-        "employee = {:employee} && starts_at >= {:start} && starts_at < {:end} && ends_at < {:now}",
+        "employee = {:employee} && " + h.shiftDayFilter(),
         "starts_at",
-        300,
+        1000,
         0,
         {
           employee: emp.id,
-          start: startDate + " 00:00:00.000Z",
-          end: h.addDays(endDate, 1) + " 00:00:00.000Z",
-          now: new Date().toISOString(),
+          start: h.addDays(startDate, -1) + " 00:00:00.000Z",
+          end: h.addDays(endDate, 2) + " 00:00:00.000Z",
         }
       )
+      const punches = h.workedMinutesByDay(txApp, emp.id, startDate, endDate, company.getFloat("punch_rounding_minutes") || 0, body.offsets, nearby)
       const byDay = {}
-      shifts.forEach((s) => {
-        const key = h.isoDate(s.getString("starts_at"))
+      nearby.forEach((s) => {
+        const key = h.shiftDate(s)
+        if (key < startDate || key > endDate || h.toMs(s.getString("ends_at")) >= Date.now()) return
         const mins = (h.toMs(s.getString("ends_at")) - h.toMs(s.getString("starts_at"))) / 60000 - (s.getFloat("break_minutes") || 0)
         if (mins > 0) byDay[key] = (byDay[key] || 0) + mins
       })
       Object.keys(punches).forEach((key) => { byDay[key] = punches[key] })
 
       const off = h.approvedTimeOff(txApp, emp.id, startDate, endDate)
-      let ptoHours = 0
-      off.forEach((r) => { ptoHours += r.getFloat("hours") || 0 })
+      const ptoByDay = {}
+      off.forEach((r) => {
+        const leave = h.paidLeaveByDay(r, startDate, endDate)
+        Object.keys(leave).forEach((day) => { ptoByDay[day] = (ptoByDay[day] || 0) + leave[day] })
+      })
 
-      const days = Object.keys(byDay).sort()
-      if (!days.length && ptoHours === 0) return
+      // A paid holiday pays the usual hours of permanent staff who would have worked that weekday.
+      const holidayByDay = {}
+      const lastDay = h.dayOf(emp, "termination_date")
+      const hireDate = h.dayOf(emp, "hire_date")
+      const permanent = ["casual", "contractor"].indexOf(emp.getString("employment_type")) === -1
+      const employed = (day) => (lastDay ? day <= lastDay : emp.getString("status") === "active") && (!hireDate || day >= hireDate)
+      const due = holidays.filter((holiday) => {
+        const day = h.dayOf(holiday, "date")
+        const onLeave = off.some((r) => day >= h.dayOf(r, "start_date") && day <= h.dayOf(r, "end_date"))
+        const rostered = byDay[day] > 0 || nearby.some((s) => h.shiftDate(s) === day)
+        return permanent && employed(day) && !onLeave && !rostered && !salariedOn(day)
+      })
+      if (due.length) {
+        const before = { employee: emp.id, start: h.addDays(startDate, -28) + " 00:00:00.000Z", end: endDate + " 00:00:00.000Z" }
+        const usual = {}
+        txApp.findRecordsByFilter("shifts", "employee = {:employee} && " + h.shiftDayFilter(), "", 0, 0, before).forEach((s) => {
+          const mins = (h.toMs(s.getString("ends_at")) - h.toMs(s.getString("starts_at"))) / 60000 - (s.getFloat("break_minutes") || 0)
+          usual[h.shiftDate(s)] = (usual[h.shiftDate(s)] || 0) + mins / 60
+        })
+        // Hours on a timesheet beat the roster: they also cover leave, holidays and unrostered work.
+        const recorded = {}
+        txApp.findRecordsByFilter("timesheet_entries", "employee = {:employee} && date >= {:start} && date < {:end}", "", 0, 0, before).forEach((entry) => {
+          const day = h.dayOf(entry, "date")
+          recorded[day] = (recorded[day] || 0) + entry.getFloat("regular_hours") + entry.getFloat("pto_hours") + entry.getFloat("holiday_hours")
+        })
+        Object.keys(recorded).forEach((day) => { usual[day] = recorded[day] })
+        due.forEach((holiday) => {
+          const day = h.dayOf(holiday, "date")
+          const hours = h.usualHours(usual, day, hireDate)
+          if (hours > 0) holidayByDay[day] = { hours: hours, name: holiday.getString("name") }
+        })
+      }
 
-      const computed = h.computeTimesheetHours(byDay, dailyLimit, weeklyLimit)
+      const ptoHours = h.round2(Object.keys(ptoByDay).reduce((sum, day) => sum + ptoByDay[day], 0))
+      const holidayHours = h.round2(Object.keys(holidayByDay).reduce((sum, day) => sum + holidayByDay[day].hours, 0))
+      if (!Object.keys(byDay).length && !ptoHours && !holidayHours) return
+
+      const computed = h.computeTimesheetHours(byDay, dailyLimit, weeklyLimit, parseInt(company.getString("week_start") || "1", 10))
       const daily = computed.daily
 
       let sheet
@@ -416,32 +479,33 @@ routerAdd("POST", "/api/openroster/timesheets/generate", (e) => {
 
       sheet.set("regular_hours", computed.regular)
       sheet.set("overtime_hours", computed.overtime)
-      sheet.set("pto_hours", h.round2(ptoHours))
-      sheet.set("total_hours", h.round2(computed.regular + computed.overtime + ptoHours))
+      sheet.set("pto_hours", ptoHours)
+      sheet.set("holiday_hours", holidayHours)
+      sheet.set("total_hours", h.round2(computed.regular + computed.overtime + ptoHours + holidayHours))
       txApp.save(sheet)
 
       const oldEntries = txApp.findRecordsByFilter("timesheet_entries", "timesheet = {:sheet}", "date", 1000, 0, { sheet: sheet.id })
       oldEntries.forEach((entry) => txApp.delete(entry))
 
-      Object.keys(daily).sort().forEach((day) => {
+      // One row per day, so payroll can use the rate that applied on that day.
+      const days = Object.keys(Object.assign({}, daily, ptoByDay, holidayByDay)).sort()
+      days.forEach((day) => {
+        const notes = []
+        if (daily[day]) notes.push(punches[day] ? "From punches" : "From scheduled shift")
+        if (ptoByDay[day]) notes.push("Approved paid time off")
+        if (holidayByDay[day]) notes.push("Paid holiday: " + holidayByDay[day].name)
         const entry = new Record(txApp.findCollectionByNameOrId("timesheet_entries"))
         entry.set("timesheet", sheet.id)
         entry.set("employee", emp.id)
         entry.set("date", day + " 00:00:00.000Z")
-        entry.set("regular_hours", daily[day].regular)
-        entry.set("overtime_hours", daily[day].overtime)
-        entry.set("note", punches[day] ? "From punches" : "From scheduled shift")
+        entry.set("regular_hours", daily[day] ? daily[day].regular : 0)
+        entry.set("overtime_hours", daily[day] ? daily[day].overtime : 0)
+        // The field allows 24 h a day; anything above stays in the sheet total.
+        entry.set("pto_hours", Math.min(24, h.round2(ptoByDay[day] || 0)))
+        entry.set("holiday_hours", holidayByDay[day] ? holidayByDay[day].hours : 0)
+        entry.set("note", notes.join(" · "))
         txApp.save(entry)
       })
-      if (ptoHours > 0) {
-        const entry = new Record(txApp.findCollectionByNameOrId("timesheet_entries"))
-        entry.set("timesheet", sheet.id)
-        entry.set("employee", emp.id)
-        entry.set("date", startDate + " 00:00:00.000Z")
-        entry.set("pto_hours", h.round2(ptoHours))
-        entry.set("note", "Approved paid time off")
-        txApp.save(entry)
-      }
       sheets++
     })
   })
@@ -458,7 +522,7 @@ routerAdd("POST", "/api/openroster/shift_templates/apply", (e) => {
   if (!weekStart) return h.bad(e, "week_start is required.")
   const company = h.companyOf(e.app, e.auth)
   if (!company) return h.bad(e, "Company not configured.", 404)
-  const templates = e.app.findRecordsByFilter("shift_templates", "company = {:company} && active = true", "weekday,start_time", 500, 0, { company: company.id })
+  const templates = e.app.findRecordsByFilter("shift_templates", "company = {:company} && active = true", "weekday,start_time", 0, 0, { company: company.id })
   const offsets = Array.isArray(body.offsets) ? body.offsets : []
 
   let created = 0
@@ -486,8 +550,8 @@ routerAdd("POST", "/api/openroster/shift_templates/apply", (e) => {
           return
         }
         const endDate = end <= start ? h.addDays(localDate, 1) : localDate
-        const starts = new Date(Date.parse(localDate + "T" + start + ":00Z") - offset * 60000).toISOString()
-        const ends = new Date(Date.parse(endDate + "T" + end + ":00Z") - offset * 60000).toISOString()
+        const starts = h.kioskTimestamp(Date.parse(localDate + "T" + start + ":00Z") - offset * 60000)
+        const ends = h.kioskTimestamp(Date.parse(endDate + "T" + end + ":00Z") - offset * 60000)
 
         const record = new Record(txApp.findCollectionByNameOrId("shifts"))
         record.set("company", company.id)
@@ -553,7 +617,7 @@ routerAdd("POST", "/api/openroster/schedule/copy", (e) => {
 
   const existing = e.app.findRecordsByFilter(
     "shifts",
-    "company = {:company} && starts_at >= {:start} && starts_at < {:end}",
+    "company = {:company} && " + h.shiftDayFilter(),
     "",
     1,
     0,
@@ -563,27 +627,29 @@ routerAdd("POST", "/api/openroster/schedule/copy", (e) => {
 
   const shifts = e.app.findRecordsByFilter(
     "shifts",
-    "company = {:company} && starts_at >= {:start} && starts_at < {:end}",
+    "company = {:company} && " + h.shiftDayFilter(),
     "starts_at",
-    1000,
+    0,
     0,
     { company: company.id, start: fromStart + " 00:00:00.000Z", end: fromEnd + " 00:00:00.000Z" }
   )
   const fromOffsets = Array.isArray(body.from_offsets) ? body.from_offsets : []
   const toOffsets = Array.isArray(body.to_offsets) ? body.to_offsets : []
   const fromMs = Date.parse(fromStart + "T00:00:00Z")
+  const active = {}
+  e.app.findRecordsByFilter("employees", "company = {:company} && status = 'active'", "", 0, 0, { company: company.id }).forEach((emp) => { active[emp.id] = true })
   let created = 0
 
   e.app.runInTransaction((txApp) => {
     shifts.forEach((shift) => {
-      const index = Math.floor((h.toMs(shift.getString("starts_at")) - fromMs) / 86400000)
+      const index = Math.round((Date.parse(h.shiftDate(shift) + "T00:00:00Z") - fromMs) / 86400000)
       const offsetDelta = (Number(toOffsets[index] || 0) - Number(fromOffsets[index] || 0)) * 60000
       const copy = new Record(txApp.findCollectionByNameOrId("shifts"))
       copy.set("company", company.id)
       copy.set("location", shift.getString("location"))
       copy.set("department", shift.getString("department"))
       copy.set("position", shift.getString("position"))
-      copy.set("employee", shift.getString("employee"))
+      copy.set("employee", active[shift.getString("employee")] ? shift.getString("employee") : "")
       copy.set("starts_at", new Date(h.toMs(shift.getString("starts_at")) + dayDiff * 86400000 + offsetDelta).toISOString())
       copy.set("ends_at", new Date(h.toMs(shift.getString("ends_at")) + dayDiff * 86400000 + offsetDelta).toISOString())
       copy.set("local_date", h.addDays(h.isoDate(shift.getString("local_date") || shift.getString("starts_at")), dayDiff) + " 00:00:00.000Z")
@@ -797,6 +863,8 @@ routerAdd("POST", "/api/openroster/timesheets/approve", (e) => {
       if (status !== "open" && status !== "submitted") {
         throw new BadRequestError("Only open timesheets can be approved.")
       }
+      const late = h.lateApprovalError(txApp, sheet)
+      if (late) throw new BadRequestError(late)
       sheet.set("status", "approved")
       sheet.set("approved_by", e.auth.id)
       sheet.set("approved_at", new Date().toISOString())
@@ -898,6 +966,7 @@ routerAdd("POST", "/api/openroster/payroll/status", (e) => {
 
     if (status === "approved") {
       if (from !== "draft") throw new BadRequestError("Only draft pay runs can be approved.")
+      if (h.draftIsStale(txApp, e.auth, run)) throw new BadRequestError("Hours or pay changed since this draft was created. Create the draft again, then approve it.")
       run.set("status", "approved")
       txApp.save(run)
       return
@@ -911,7 +980,7 @@ routerAdd("POST", "/api/openroster/payroll/status", (e) => {
         "timesheets",
         "employee.company = {:company} && period_start >= {:start} && period_end <= {:end} && status = 'approved'",
         "",
-        1000,
+        0,
         0,
         {
           company: run.getString("company"),
@@ -949,7 +1018,7 @@ routerAdd("POST", "/api/openroster/payroll/status", (e) => {
         "timesheets",
         "employee.company = {:company} && period_start >= {:start} && period_end <= {:end} && status = 'paid'",
         "",
-        1000,
+        0,
         0,
         {
           company: run.getString("company"),
@@ -968,20 +1037,14 @@ routerAdd("POST", "/api/openroster/payroll/status", (e) => {
       "pto_entries",
       "company = {:company} && type = 'accrual' && period_start = {:start}",
       "",
-      1000,
+      0,
       0,
       { company: run.getString("company"), start: run.getString("period_start").slice(0, 10) + " 00:00:00.000Z" }
     )
     accruals.forEach((entry) => {
       txApp.delete(entry)
       const employeeId = entry.getString("employee")
-      if (employeeId) {
-        const rest = txApp.findRecordsByFilter("pto_entries", "employee = {:employee}", "", 10000, 0, { employee: employeeId })
-        const balance = rest.reduce((sum, row) => sum + (row.getFloat("hours") || 0), 0)
-        const employee = txApp.findRecordById("employees", employeeId)
-        employee.set("pto_balance_hours", Math.round(balance * 100) / 100)
-        txApp.save(employee)
-      }
+      if (employeeId) h.syncPtoBalance(txApp, employeeId)
     })
 
     try {
@@ -1001,7 +1064,7 @@ routerAdd("POST", "/api/openroster/payroll/status", (e) => {
   h.audit(e.app, e.auth, "pay_runs", body.run, "payroll", "Pay run marked " + status + (paidSheets ? " (" + paidSheets + " timesheets paid)" : ""), beforeState, afterState)
 
   if (status === "paid") {
-    const stubs = e.app.findRecordsByFilter("pay_stubs", "pay_run = {:run}", "", 1000, 0, { run: body.run })
+    const stubs = e.app.findRecordsByFilter("pay_stubs", "pay_run = {:run}", "", 0, 0, { run: body.run })
     stubs.forEach((stub) => {
       h.notifyEmployee(
         e.app,
@@ -1029,7 +1092,7 @@ routerAdd("GET", "/api/openroster/bootstrap", (e) => {
     company = companies.length ? companies[0] : null
   }
   const locations = company
-    ? e.app.findRecordsByFilter("locations", "company = {:company}", "name", 100, 0, { company: company.id })
+    ? e.app.findRecordsByFilter("locations", "company = {:company}", "name", 0, 0, { company: company.id })
     : []
   return e.json(200, {
     user: {
@@ -1038,6 +1101,7 @@ routerAdd("GET", "/api/openroster/bootstrap", (e) => {
       name: e.auth.getString("name"),
       role: e.auth.getString("role"),
       avatar: e.auth.getString("avatar"),
+      must_change_password: e.auth.getBool("must_change_password"),
     },
     employee: employee,
     company: company,
@@ -1290,7 +1354,7 @@ routerAdd("POST", "/api/openroster/demand/recommend", (e) => {
     "employees",
     "company = {:company} && status = 'active' && pay_type != 'salary'",
     "first_name",
-    500,
+    0,
     0,
     { company: company.id }
   )
@@ -1390,7 +1454,7 @@ routerAdd("POST", "/api/openroster/demand/apply", (e) => {
         "shifts",
         "company = {:company} && local_date >= {:start} && local_date < {:end} && notes = {:note}",
         "",
-        1000,
+        0,
         0,
         { company: company.id, start: weekStart + " 00:00:00.000Z", end: weekEnd + " 00:00:00.000Z", note: note }
       )
@@ -1439,7 +1503,7 @@ routerAdd("GET", "/api/openroster/kiosk/devices", (e) => {
   if (!h.isManager(e.auth)) return h.bad(e, "Manager access required.", 403)
   const company = h.companyOf(e.app, e.auth)
   if (!company) return h.bad(e, "Company not configured.", 404)
-  const rows = e.app.findRecordsByFilter("kiosk_devices", "company = {:company}", "name", 100, 0, { company: company.id })
+  const rows = e.app.findRecordsByFilter("kiosk_devices", "company = {:company}", "name", 0, 0, { company: company.id })
   return e.json(200, {
     items: rows.map((row) => {
       let location = null
@@ -1552,28 +1616,15 @@ routerAdd("GET", "/api/openroster/kiosk/roster", (e) => {
     "employees",
     "company = {:company} && status = 'active' && location = {:location}",
     "first_name",
-    300,
+    0,
     0,
     { company: company.id, location: location.id }
   )
-  const recent = e.app.findRecordsByFilter(
-    "punches",
-    "employee.company = {:company}",
-    "-punched_at",
-    2000,
-    0,
-    { company: company.id }
-  )
-  const latest = {}
-  recent.forEach((punch) => {
-    const id = punch.getString("employee")
-    if (!latest[id]) latest[id] = punch
-  })
   return e.json(200, {
     device: h.kioskDeviceView(device, location),
     company: { id: company.id, name: company.getString("name"), timezone: company.getString("timezone"), locale: company.getString("locale") },
     employees: employees.map((employee) => {
-      const punch = latest[employee.id]
+      const punch = e.app.findRecordsByFilter("punches", "employee = {:employee}", "-punched_at", 1, 0, { employee: employee.id })[0]
       const lastType = punch ? punch.getString("type") : ""
       return {
         id: employee.id,
@@ -2005,8 +2056,88 @@ onRecordUpdateRequest((e) => {
   if (!h.isAdmin(e.auth) && original && original.getString("role") !== e.record.getString("role")) {
     throw new ForbiddenError("Only an administrator can change roles.")
   }
+  if (!e.auth || !e.auth.isSuperuser()) {
+    const password = String((e.requestInfo().body || {}).password || "")
+    const temporary = !!original && original.getBool("must_change_password")
+    if (password && password === h.DEMO_PASSWORD) throw new BadRequestError("That password is public. Choose a different one.")
+    if (password && temporary && original.validatePassword(password)) throw new BadRequestError("Choose a password different from the temporary one.")
+    e.record.set("must_change_password", temporary && !password)
+  }
   e.next()
 }, "users")
+
+// Someone else chose this password, so the person replaces it at first sign-in.
+onRecordCreateRequest((e) => {
+  if (!e.auth || !e.auth.isSuperuser()) e.record.set("must_change_password", true)
+  e.next()
+}, "users")
+
+// Accounts made by earlier versions may still use the published demo password.
+onRecordAuthWithPasswordRequest((e) => {
+  const h = require(`${__hooks}/lib.js`)
+  if (e.record && e.password === h.DEMO_PASSWORD && !h.isDemoWorkspace(e.app) && e.record.validatePassword(e.password)) {
+    e.record.set("must_change_password", true)
+    e.app.save(e.record)
+  }
+  e.next()
+}, "users")
+
+// Covers every way in: password, token refresh and password reset.
+onRecordAuthRequest((e) => {
+  const h = require(`${__hooks}/lib.js`)
+  const employee = h.employeeForUser(e.app, e.record.id)
+  if (employee && employee.getString("status") === "archived") throw new ForbiddenError("This account is no longer active. Contact your manager.")
+  e.next()
+}, "users")
+
+// ------------------------------------------------------------------ leaving, returning and rate changes
+onRecordUpdateRequest((e) => {
+  const h = require(`${__hooks}/lib.js`)
+  const original = e.record.original()
+  const company = e.app.findRecordById("companies", e.record.getString("company"))
+  const today = h.companyToday(company)
+  const archived = e.record.getString("status") === "archived"
+  const leaving = archived && original.getString("status") !== "archived"
+
+  if (leaving) {
+    const userId = e.record.getString("user")
+    if (e.auth && userId === e.auth.id) throw new BadRequestError("You can't archive your own profile.")
+    if (userId && !h.isAdmin(e.auth) && e.app.findRecordById("users", userId).getString("role") === "admin") {
+      throw new ForbiddenError("Only an administrator can archive an administrator.")
+    }
+    const last = e.app.findRecordsByFilter("punches", "employee = {:id}", "-punched_at", 1, 0, { id: e.record.id })
+    if (last.length && last[0].getString("type") !== "out") {
+      throw new BadRequestError("This person is still clocked in. Clock them out first so their hours are paid.")
+    }
+    e.record.set("archived_at", new Date().toISOString())
+  }
+  if (archived) {
+    if (!h.dayOf(e.record, "termination_date")) e.record.set("termination_date", today + " 00:00:00.000Z")
+    if (h.dayOf(e.record, "termination_date") > today) throw new BadRequestError("The last day can't be in the future. Archive them once they have finished.")
+  } else if (original.getString("status") === "archived") {
+    e.record.set("archived_at", "")
+    e.record.set("termination_date", "")
+  }
+
+  const rateChanged = original.getString("pay_type") !== e.record.getString("pay_type") || original.getFloat("pay_rate") !== e.record.getFloat("pay_rate")
+  const ptoChange = h.round2(e.record.getFloat("pto_balance_hours") - original.getFloat("pto_balance_hours"))
+  const userId = e.auth && !e.auth.isSuperuser() ? e.auth.id : ""
+  const effectiveFrom = String((e.requestInfo().body || {}).pay_effective_from || today).slice(0, 10)
+  if (rateChanged && !/^\d{4}-\d{2}-\d{2}$/.test(effectiveFrom)) throw new BadRequestError("The rate start date must be YYYY-MM-DD.")
+
+  const app = e.app
+  app.runInTransaction((txApp) => {
+    e.app = txApp
+    try {
+      e.next()
+      if (rateChanged) h.recordRate(txApp, original, e.record, effectiveFrom, userId)
+      if (ptoChange) h.addPtoEntry(txApp, e.record, "adjustment", ptoChange, "Balance edited on the profile", userId)
+      if (leaving) h.releaseLeaver(txApp, e.record)
+    } finally {
+      e.app = app
+    }
+  })
+}, "employees")
 
 onRecordUpdateRequest((e) => {
   const h = require(`${__hooks}/lib.js`)
@@ -2025,6 +2156,8 @@ onRecordUpdateRequest((e) => {
   if (from === "paid") {
     throw new BadRequestError("Paid timesheets are locked.")
   }
+  const late = to === "approved" && from !== "approved" ? h.lateApprovalError(e.app, e.record) : ""
+  if (late) throw new BadRequestError(late)
   e.next()
 }, "timesheets")
 
@@ -2039,6 +2172,9 @@ onRecordUpdateRequest((e) => {
   const moneyFields = ["company", "period_start", "period_end", "total_gross", "total_tax", "total_deductions", "total_net"]
   const changed = !h.sameFields(original, e.record, moneyFields)
 
+  if (from === "draft" && (to === "approved" || to === "paid") && h.draftIsStale(e.app, e.auth, original)) {
+    throw new BadRequestError("Hours or pay changed since this draft was created. Create the draft again, then approve it.")
+  }
   if (from === "approved" && (changed || (to !== "paid" && to !== "voided"))) {
     throw new BadRequestError("Approved pay runs are locked. Mark them paid or void them.")
   }
@@ -2050,6 +2186,43 @@ onRecordUpdateRequest((e) => {
   }
   e.next()
 }, "pay_runs")
+
+// ------------------------------------------------------------------ PTO ledger
+onRecordCreateRequest((e) => {
+  const h = require(`${__hooks}/lib.js`)
+  const app = e.app
+  app.runInTransaction((txApp) => {
+    e.app = txApp
+    try {
+      e.next()
+      const balance = e.record.getFloat("pto_balance_hours")
+      if (balance) h.addPtoEntry(txApp, e.record, "carryover", balance, "Opening balance", e.auth && !e.auth.isSuperuser() ? e.auth.id : "")
+    } finally {
+      e.app = app
+    }
+  })
+}, "employees")
+
+onRecordCreateRequest((e) => {
+  const h = require(`${__hooks}/lib.js`)
+  e.next()
+  h.syncPtoBalance(e.app, e.record.getString("employee"))
+}, "pto_entries")
+
+onRecordUpdateRequest((e) => {
+  const h = require(`${__hooks}/lib.js`)
+  const before = e.record.original().getString("employee")
+  e.next()
+  h.syncPtoBalance(e.app, e.record.getString("employee"))
+  if (before !== e.record.getString("employee")) h.syncPtoBalance(e.app, before)
+}, "pto_entries")
+
+onRecordDeleteRequest((e) => {
+  const h = require(`${__hooks}/lib.js`)
+  const employeeId = e.record.getString("employee")
+  e.next()
+  h.syncPtoBalance(e.app, employeeId)
+}, "pto_entries")
 
 // ------------------------------------------------------------------ audit
 onRecordCreateRequest((e) => {
@@ -2116,13 +2289,18 @@ onRecordCreateRequest((e) => {
 
   if (!h.isManager(e.auth)) {
     if (employee.getString("user") !== e.auth.id) throw new ForbiddenError("You can only punch for yourself.")
+    if (e.record.getString("type") === "in" && employee.getString("status") !== "active") throw new ForbiddenError("You are no longer active, so you can't clock in.")
     const punchTime = h.toMs(e.record.getString("punched_at"))
     if (Math.abs(Date.now() - punchTime) > 10 * 60000) {
       throw new BadRequestError("Punches can only be recorded at the time they happen.")
     }
   }
 
-  const last = e.app.findRecordsByFilter("punches", "employee = {:employee}", "-punched_at", 1, 0, { employee: employeeId })
+  // Compare with the punch before this one in time, so a manager can fill in a missed punch from an earlier day.
+  const last = e.app.findRecordsByFilter("punches", "employee = {:employee} && punched_at <= {:at}", "-punched_at", 1, 0, {
+    employee: employeeId,
+    at: h.kioskTimestamp(h.toMs(e.record.getString("punched_at"))),
+  })
   if (last.length && last[0].getString("type") === e.record.getString("type")) {
     throw new BadRequestError(e.record.getString("type") === "in" ? "Already clocked in." : "No open clock-in to close.")
   }

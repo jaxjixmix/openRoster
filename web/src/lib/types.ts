@@ -11,6 +11,7 @@ export interface User extends BaseRecord {
   email: string;
   name: string;
   role: "admin" | "manager" | "employee";
+  must_change_password?: boolean;
   phone?: string;
   avatar?: string;
   verified?: boolean;
@@ -97,7 +98,7 @@ export interface Employee extends BaseRecord {
   phone?: string;
   hire_date?: string;
   termination_date?: string;
-  employment_type?: "full_time" | "part_time" | "contractor";
+  employment_type?: "full_time" | "part_time" | "casual" | "contractor";
   pay_type?: "hourly" | "salary";
   pay_rate?: number;
   overtime_exempt?: boolean;
@@ -213,6 +214,7 @@ export interface TimesheetEntry extends BaseRecord {
   regular_hours?: number;
   overtime_hours?: number;
   pto_hours?: number;
+  holiday_hours?: number;
   note?: string;
 }
 
@@ -223,6 +225,7 @@ export interface Timesheet extends BaseRecord {
   regular_hours?: number;
   overtime_hours?: number;
   pto_hours?: number;
+  holiday_hours?: number;
   total_hours?: number;
   status: "open" | "submitted" | "approved" | "paid";
   approved_by?: string;
@@ -298,9 +301,11 @@ export interface PayStub extends BaseRecord {
   regular_hours?: number;
   overtime_hours?: number;
   pto_hours?: number;
+  holiday_hours?: number;
   regular_pay?: number;
   overtime_pay?: number;
   pto_pay?: number;
+  holiday_pay?: number;
   gross_pay?: number;
   employee_taxes?: number;
   employee_deductions?: number;
@@ -317,6 +322,13 @@ export interface PayLine {
   rate: number;
   amount: number;
   employer: boolean;
+}
+
+export interface PayRate extends BaseRecord {
+  employee: string;
+  effective_from: string;
+  pay_type: Employee["pay_type"];
+  pay_rate: number;
 }
 
 export interface PtoEntry extends BaseRecord {
@@ -354,6 +366,7 @@ export interface Bootstrap {
     email: string;
     name: string;
     role: "admin" | "manager" | "employee";
+    must_change_password?: boolean;
     avatar?: string;
   };
   employee: Employee | null;
@@ -369,9 +382,11 @@ export interface PayrollPreview {
     regular_hours: number;
     overtime_hours: number;
     pto_hours: number;
+    holiday_hours: number;
     regular_pay: number;
     overtime_pay: number;
     pto_pay: number;
+    holiday_pay: number;
     gross_pay: number;
     employee_taxes: number;
     employee_deductions: number;

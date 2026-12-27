@@ -6,7 +6,7 @@ import { pb } from "@/lib/pb";
 import { useAuth } from "@/lib/auth";
 import { errorMessage } from "@/lib/data";
 import type { Department, Employee, Location, Position, Shift } from "@/lib/types";
-import { dateInTz, timeInTz, toDate, toUtcIso } from "@/lib/dates";
+import { addDaysStr, dateInTz, timeInTz, toDate, toUtcIso } from "@/lib/dates";
 import { fullName } from "@/lib/format";
 import { Button, ErrorNote, Input, Label, Modal, Select, Textarea } from "@/components/ui";
 import { useToast } from "@/lib/toast";
@@ -16,6 +16,7 @@ interface Props {
   onClose: () => void;
   shift?: Shift | null;
   defaultDate?: string;
+  defaultEmployee?: Employee;
   tz: string;
   canEdit: boolean;
   canClaim?: boolean;
@@ -34,6 +35,7 @@ export function ShiftModal({
   onClose,
   shift,
   defaultDate,
+  defaultEmployee,
   tz,
   canEdit,
   canClaim = false,
@@ -76,10 +78,10 @@ export function ShiftModal({
       setStatus(shift.status || "published");
       setNotes(shift.notes || "");
     } else {
-      setLocation(locations[0]?.id || "");
-      setDepartment("");
-      setPosition("");
-      setEmployee("");
+      setLocation(defaultEmployee?.location || locations[0]?.id || "");
+      setDepartment(defaultEmployee?.department || "");
+      setPosition(defaultEmployee?.position || "");
+      setEmployee(defaultEmployee?.id || "");
       setDate(defaultDate || "");
       setStartTime("09:00");
       setEndTime("17:00");
@@ -88,7 +90,7 @@ export function ShiftModal({
       setNotes("");
     }
     setError("");
-  }, [open, shift, defaultDate, tz, locations]);
+  }, [open, shift, defaultDate, defaultEmployee, tz, locations]);
 
   const filteredPositions = useMemo(
     () => positions.filter((p) => !department || p.department === department),
@@ -98,12 +100,15 @@ export function ShiftModal({
     () =>
       employees.filter(
         (e) =>
-          e.status === "active" &&
-          (!location || !e.location || e.location === location) &&
-          (!department || !e.department || e.department === department),
+          e.id === employee ||
+          (e.status === "active" &&
+            (!location || !e.location || e.location === location) &&
+            (!department || !e.department || e.department === department)),
       ),
-    [employees, location, department],
+    [employees, employee, location, department],
   );
+
+  const overnight = !!startTime && !!endTime && endTime < startTime;
 
   async function save() {
     setBusy(true);
@@ -111,8 +116,8 @@ export function ShiftModal({
     try {
       if (!date || !startTime || !endTime) throw new Error("Date, start and end are required.");
       const starts = toUtcIso(date, startTime, tz);
-      const ends = toUtcIso(date, endTime, tz);
-      if (+toDate(ends) <= +toDate(starts)) throw new Error("End time must be after start time.");
+      if (endTime === startTime) throw new Error("Start and end cannot be the same time.");
+      const ends = toUtcIso(overnight ? addDaysStr(date, 1) : date, endTime, tz);
       const payload: Record<string, unknown> = {
         company: company?.id,
         location: location || undefined,
@@ -257,6 +262,7 @@ export function ShiftModal({
               <div>
                 <Label>End</Label>
                 <Input type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)} />
+                {overnight && <p className="mt-1.5 text-xs text-muted">Ends the next day.</p>}
               </div>
             </div>
 

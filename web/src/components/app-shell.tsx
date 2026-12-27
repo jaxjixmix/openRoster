@@ -7,16 +7,17 @@ import {
   AlertTriangle,
   BarChart3,
   CircleUserRound,
-  CalendarClock,
   CalendarDays,
   ClipboardCheck,
   Clock3,
   Inbox,
   LayoutDashboard,
+  LayoutTemplate,
   LogOut,
   Menu,
   Repeat,
   Settings,
+  TrendingUp,
   Users,
   Wallet,
   X,
@@ -35,12 +36,11 @@ const NAV: Array<{ href: string; key: string; label: string; icon: typeof Layout
   { href: "/timeclock", key: "nav.timeclock", label: "Time Clock", icon: Clock3, manager: false },
   { href: "/timesheets", key: "nav.timesheets", label: "Timesheets", icon: ClipboardCheck, manager: false },
   { href: "/requests", key: "nav.timeoff", label: "Time Off", icon: Inbox, manager: false },
-  { href: "/calendar", key: "nav.calendar", label: "Time-off calendar", icon: CalendarClock, manager: false },
   { href: "/swaps", key: "nav.swaps", label: "Swaps", icon: Repeat, manager: false },
   { href: "/me", key: "nav.myprofile", label: "My profile", icon: CircleUserRound, manager: false },
   { href: "/people", key: "nav.people", label: "People", icon: Users, manager: true },
-  { href: "/templates", key: "nav.templates", label: "Shift templates", icon: CalendarClock, manager: true },
-  { href: "/forecast", key: "nav.forecast", label: "Demand forecast", icon: CalendarClock, manager: true },
+  { href: "/templates", key: "nav.templates", label: "Shift templates", icon: LayoutTemplate, manager: true },
+  { href: "/forecast", key: "nav.forecast", label: "Demand forecast", icon: TrendingUp, manager: true },
   { href: "/payroll", key: "nav.payroll", label: "Payroll", icon: Wallet, manager: true },
   { href: "/reports", key: "nav.reports", label: "Reports", icon: BarChart3, manager: true },
   { href: "/settings", key: "nav.settings", label: "Settings", icon: Settings, manager: true },
@@ -48,10 +48,10 @@ const NAV: Array<{ href: string; key: string; label: string; icon: typeof Layout
 
 function Logo() {
   return (
-    <span className="grid size-8 shrink-0 grid-cols-2 gap-1 rounded-lg bg-[#f4f1e8] p-1.5">
+    <span className="grid size-8 shrink-0 grid-cols-2 gap-1 rounded-lg bg-ink p-1.5 ring-1 ring-white/15">
       <span className="rounded-[2px] bg-accent" />
-      <span className="rounded-[2px] bg-[#f4f1e8]/40" />
-      <span className="rounded-[2px] bg-[#f4f1e8]/40" />
+      <span className="rounded-[2px] bg-[#f4f1e8]/45" />
+      <span className="rounded-[2px] bg-[#f4f1e8]/45" />
       <span className="rounded-[2px] bg-[#f4f1e8]" />
     </span>
   );
@@ -72,14 +72,14 @@ function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
         </div>
         <div className="ml-auto flex items-center gap-1">
           <NotificationBell dark />
-          <span className="rounded-md border border-white/10 px-1.5 py-0.5 text-[9px] uppercase tracking-wider text-[#a7a18f]">
+          <span className="rounded-md border border-white/10 px-1.5 py-0.5 text-[11px] uppercase tracking-wider text-[#a7a18f]">
             {company?.currency || "USD"}
           </span>
         </div>
       </div>
 
       <div className="mx-5 mb-5 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2">
-        <p className="text-[10px] uppercase tracking-[0.14em] text-[#8e8878]">{t("nav.workspace")}</p>
+        <p className="text-[11px] uppercase tracking-[0.14em] text-[#8e8878]">{t("nav.workspace")}</p>
         <p className="mt-0.5 truncate text-xs text-[#cfc9b9]">
           {company?.timezone?.replace("_", " ") || "Local time"}
         </p>
@@ -93,13 +93,13 @@ function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
           const active =
             item.href === "/"
               ? pathname === "/"
-              : pathname.startsWith(item.href);
+              : pathname.startsWith(item.href) || (item.href === "/requests" && pathname === "/calendar");
           const Icon = item.icon;
           return (
             <div key={item.href}>
               {showSection && (
-                <p className="mb-2 mt-5 px-3 text-[10px] uppercase tracking-[0.16em] text-[#736e5f]">
-                  Manage
+                <p className="mb-2 mt-5 px-3 text-[11px] uppercase tracking-[0.16em] text-[#736e5f]">
+                  {t("nav.manage")}
                 </p>
               )}
               <Link
@@ -129,7 +129,7 @@ function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
           <Avatar name={user?.name} id={user?.id} size="sm" className="ring-2 ring-white/10" />
           <div className="min-w-0 flex-1">
             <p className="truncate text-xs font-medium text-[#f2efe5]">{user?.name}</p>
-            <p className="truncate text-[10px] text-[#8e8878]">{roleLabel(user?.role)}</p>
+            <p className="truncate text-[11px] text-[#8e8878]">{roleLabel(user?.role)}</p>
           </div>
           <button
             onClick={logout}
@@ -148,6 +148,8 @@ function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
 export function AppShell({ children }: { children: React.ReactNode }) {
   const { user, loading, employee, company, isManager } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const pathname = usePathname();
+  const showsPay = pathname.startsWith("/payroll") || pathname.startsWith("/timesheets");
 
   if (loading) {
     return (
@@ -181,6 +183,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <Sidebar onNavigate={() => setMobileOpen(false)} />
             <button
               onClick={() => setMobileOpen(false)}
+              aria-label="Close navigation"
               className="absolute right-3 top-3 rounded-md p-1.5 text-[#a7a18f] hover:bg-white/10"
             >
               <X className="size-4" />
@@ -210,13 +213,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </header>
 
         <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-[1500px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-          <div className="print:hidden mb-5 flex items-start gap-2.5 rounded-xl border border-[#e6d4ac] bg-[#fbf2dd] px-3.5 py-2.5 text-[11px] leading-relaxed text-[#82621c]">
+          {showsPay && <div className="print:hidden mb-5 flex items-start gap-2.5 rounded-xl border border-[#e6d4ac] bg-[#fbf2dd] px-3.5 py-2.5 text-[11px] leading-relaxed text-[#82621c]">
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
             <p>
               <strong>Alpha.</strong> Not tax-compliant. Payroll here is a configurable preview, not
               withholding, filings or direct deposit. Do not use it to pay real people yet.
             </p>
-          </div>
+          </div>}
           <CurrencyProvider currency={company?.currency || "USD"} locale={company?.locale || "en-US"}>
             {children}
           </CurrencyProvider>

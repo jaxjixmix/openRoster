@@ -13,15 +13,19 @@ export const Collections = {
 	BlackoutDates: "blackout_dates",
 	Certifications: "certifications",
 	Companies: "companies",
+	DemandForecasts: "demand_forecasts",
 	Departments: "departments",
 	Documents: "documents",
 	EmployeeCertifications: "employee_certifications",
 	Employees: "employees",
 	Holidays: "holidays",
+	KioskAuthEvents: "kiosk_auth_events",
+	KioskDevices: "kiosk_devices",
 	KioskPins: "kiosk_pins",
 	Locations: "locations",
 	Notifications: "notifications",
 	PayPeriods: "pay_periods",
+	PayRates: "pay_rates",
 	PayRules: "pay_rules",
 	PayRuns: "pay_runs",
 	PayStubs: "pay_stubs",
@@ -202,6 +206,13 @@ export const CompaniesPayFrequencyOptions = {
 	"monthly": "monthly",
 } as const
 export type CompaniesPayFrequencyOptions = typeof CompaniesPayFrequencyOptions[keyof typeof CompaniesPayFrequencyOptions]
+
+export const CompaniesUiLanguageOptions = {
+	"auto": "auto",
+	"en": "en",
+	"es": "es",
+} as const
+export type CompaniesUiLanguageOptions = typeof CompaniesUiLanguageOptions[keyof typeof CompaniesUiLanguageOptions]
 export type CompaniesRecord = {
 	address?: string
 	created: IsoAutoDateString
@@ -222,9 +233,22 @@ export type CompaniesRecord = {
 	punch_rounding_minutes?: number
 	setup_complete?: boolean
 	timezone?: string
+	ui_language?: CompaniesUiLanguageOptions
 	updated: IsoAutoDateString
 	week_start?: CompaniesWeekStartOptions
 	weekly_labor_budget?: number
+}
+
+export type DemandForecastsRecord<Tdays = unknown> = {
+	break_minutes?: number
+	company: RecordIdString
+	created: IsoAutoDateString
+	days: null | Tdays
+	id: string
+	location?: RecordIdString
+	productivity: number
+	updated: IsoAutoDateString
+	week_start: string
 }
 
 export type DepartmentsRecord = {
@@ -272,6 +296,7 @@ export const EmployeesEmploymentTypeOptions = {
 	"full_time": "full_time",
 	"part_time": "part_time",
 	"contractor": "contractor",
+	"casual": "casual",
 } as const
 export type EmployeesEmploymentTypeOptions = typeof EmployeesEmploymentTypeOptions[keyof typeof EmployeesEmploymentTypeOptions]
 
@@ -298,6 +323,9 @@ export type EmployeesRecord = {
 	first_name: string
 	hire_date?: IsoDateString
 	id: string
+	kiosk_pin_hash?: string
+	kiosk_pin_key?: string
+	kiosk_pin_set_at?: IsoDateString
 	last_name: string
 	location?: RecordIdString
 	manager?: RecordIdString
@@ -325,12 +353,47 @@ export type HolidaysRecord = {
 	updated: IsoAutoDateString
 }
 
+export const KioskAuthEventsKindOptions = {
+	"fail": "fail",
+	"reset": "reset",
+} as const
+export type KioskAuthEventsKindOptions = typeof KioskAuthEventsKindOptions[keyof typeof KioskAuthEventsKindOptions]
+export type KioskAuthEventsRecord = {
+	at: IsoDateString
+	created: IsoAutoDateString
+	device?: RecordIdString
+	employee?: RecordIdString
+	id: string
+	ip_hash?: string
+	kind: KioskAuthEventsKindOptions
+	note?: string
+	updated: IsoAutoDateString
+}
+
+export type KioskDevicesRecord = {
+	active?: boolean
+	company: RecordIdString
+	created: IsoAutoDateString
+	id: string
+	last_seen?: IsoDateString
+	location: RecordIdString
+	name: string
+	pair_code_hash?: string
+	pair_expires_at?: IsoDateString
+	paired_by?: RecordIdString
+	token_hash?: string
+	updated: IsoAutoDateString
+}
+
 export type KioskPinsRecord = {
 	company: RecordIdString
 	created: IsoAutoDateString
 	enabled?: boolean
+	failed_attempts?: number
 	id: string
-	pin: string
+	locked_until?: IsoDateString
+	pin?: string
+	pin_hash?: string
 	updated: IsoAutoDateString
 }
 
@@ -383,6 +446,22 @@ export type PayPeriodsRecord = {
 	period_end: IsoDateString
 	period_start: IsoDateString
 	status?: PayPeriodsStatusOptions
+	updated: IsoAutoDateString
+}
+
+export const PayRatesPayTypeOptions = {
+	"hourly": "hourly",
+	"salary": "salary",
+} as const
+export type PayRatesPayTypeOptions = typeof PayRatesPayTypeOptions[keyof typeof PayRatesPayTypeOptions]
+export type PayRatesRecord = {
+	created: IsoAutoDateString
+	created_by?: RecordIdString
+	effective_from: IsoDateString
+	employee: RecordIdString
+	id: string
+	pay_rate?: number
+	pay_type?: PayRatesPayTypeOptions
 	updated: IsoAutoDateString
 }
 
@@ -459,6 +538,8 @@ export type PayStubsRecord<Tbreakdown = unknown> = {
 	employee_taxes?: number
 	employer_taxes?: number
 	gross_pay?: number
+	holiday_hours?: number
+	holiday_pay?: number
 	id: string
 	net_pay?: number
 	overtime_hours?: number
@@ -518,13 +599,16 @@ export const PunchesSourceOptions = {
 	"kiosk": "kiosk",
 	"mobile": "mobile",
 	"admin": "admin",
+	"offline": "offline",
 } as const
 export type PunchesSourceOptions = typeof PunchesSourceOptions[keyof typeof PunchesSourceOptions]
 export type PunchesRecord = {
+	client_id?: string
 	created: IsoAutoDateString
 	created_by?: RecordIdString
 	employee: RecordIdString
 	id: string
+	kiosk_device?: RecordIdString
 	lat?: number
 	lng?: number
 	location?: RecordIdString
@@ -648,6 +732,7 @@ export type TimesheetEntriesRecord = {
 	created: IsoAutoDateString
 	date: IsoDateString
 	employee: RecordIdString
+	holiday_hours?: number
 	id: string
 	note?: string
 	overtime_hours?: number
@@ -670,6 +755,7 @@ export type TimesheetsRecord = {
 	approved_by?: RecordIdString
 	created: IsoAutoDateString
 	employee: RecordIdString
+	holiday_hours?: number
 	id: string
 	notes?: string
 	overtime_hours?: number
@@ -694,6 +780,7 @@ export type UsersRecord<Tnotification_prefs = unknown> = {
 	email: string
 	emailVisibility?: boolean
 	id: string
+	must_change_password?: boolean
 	name?: string
 	notification_prefs?: null | Tnotification_prefs
 	password: string
@@ -715,15 +802,19 @@ export type AvailabilityResponse<Texpand = unknown> = Required<AvailabilityRecor
 export type BlackoutDatesResponse<Texpand = unknown> = Required<BlackoutDatesRecord> & BaseSystemFields<Texpand>
 export type CertificationsResponse<Texpand = unknown> = Required<CertificationsRecord> & BaseSystemFields<Texpand>
 export type CompaniesResponse<Texpand = unknown> = Required<CompaniesRecord> & BaseSystemFields<Texpand>
+export type DemandForecastsResponse<Tdays = unknown, Texpand = unknown> = Required<DemandForecastsRecord<Tdays>> & BaseSystemFields<Texpand>
 export type DepartmentsResponse<Texpand = unknown> = Required<DepartmentsRecord> & BaseSystemFields<Texpand>
 export type DocumentsResponse<Texpand = unknown> = Required<DocumentsRecord> & BaseSystemFields<Texpand>
 export type EmployeeCertificationsResponse<Texpand = unknown> = Required<EmployeeCertificationsRecord> & BaseSystemFields<Texpand>
 export type EmployeesResponse<Texpand = unknown> = Required<EmployeesRecord> & BaseSystemFields<Texpand>
 export type HolidaysResponse<Texpand = unknown> = Required<HolidaysRecord> & BaseSystemFields<Texpand>
+export type KioskAuthEventsResponse<Texpand = unknown> = Required<KioskAuthEventsRecord> & BaseSystemFields<Texpand>
+export type KioskDevicesResponse<Texpand = unknown> = Required<KioskDevicesRecord> & BaseSystemFields<Texpand>
 export type KioskPinsResponse<Texpand = unknown> = Required<KioskPinsRecord> & BaseSystemFields<Texpand>
 export type LocationsResponse<Texpand = unknown> = Required<LocationsRecord> & BaseSystemFields<Texpand>
 export type NotificationsResponse<Texpand = unknown> = Required<NotificationsRecord> & BaseSystemFields<Texpand>
 export type PayPeriodsResponse<Texpand = unknown> = Required<PayPeriodsRecord> & BaseSystemFields<Texpand>
+export type PayRatesResponse<Texpand = unknown> = Required<PayRatesRecord> & BaseSystemFields<Texpand>
 export type PayRulesResponse<Texpand = unknown> = Required<PayRulesRecord> & BaseSystemFields<Texpand>
 export type PayRunsResponse<Texpand = unknown> = Required<PayRunsRecord> & BaseSystemFields<Texpand>
 export type PayStubsResponse<Tbreakdown = unknown, Texpand = unknown> = Required<PayStubsRecord<Tbreakdown>> & BaseSystemFields<Texpand>
@@ -751,15 +842,19 @@ export type CollectionRecords = {
 	blackout_dates: BlackoutDatesRecord
 	certifications: CertificationsRecord
 	companies: CompaniesRecord
+	demand_forecasts: DemandForecastsRecord
 	departments: DepartmentsRecord
 	documents: DocumentsRecord
 	employee_certifications: EmployeeCertificationsRecord
 	employees: EmployeesRecord
 	holidays: HolidaysRecord
+	kiosk_auth_events: KioskAuthEventsRecord
+	kiosk_devices: KioskDevicesRecord
 	kiosk_pins: KioskPinsRecord
 	locations: LocationsRecord
 	notifications: NotificationsRecord
 	pay_periods: PayPeriodsRecord
+	pay_rates: PayRatesRecord
 	pay_rules: PayRulesRecord
 	pay_runs: PayRunsRecord
 	pay_stubs: PayStubsRecord
@@ -786,15 +881,19 @@ export type CollectionResponses = {
 	blackout_dates: BlackoutDatesResponse
 	certifications: CertificationsResponse
 	companies: CompaniesResponse
+	demand_forecasts: DemandForecastsResponse
 	departments: DepartmentsResponse
 	documents: DocumentsResponse
 	employee_certifications: EmployeeCertificationsResponse
 	employees: EmployeesResponse
 	holidays: HolidaysResponse
+	kiosk_auth_events: KioskAuthEventsResponse
+	kiosk_devices: KioskDevicesResponse
 	kiosk_pins: KioskPinsResponse
 	locations: LocationsResponse
 	notifications: NotificationsResponse
 	pay_periods: PayPeriodsResponse
+	pay_rates: PayRatesResponse
 	pay_rules: PayRulesResponse
 	pay_runs: PayRunsResponse
 	pay_stubs: PayStubsResponse

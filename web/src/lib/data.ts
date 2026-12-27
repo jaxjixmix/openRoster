@@ -10,6 +10,7 @@ import type {
   ManagerKioskPinStatus,
   KioskDevice,
   PayPeriod,
+  PayRate,
   PayRule,
   PtoEntry,
   PayRun,
@@ -85,6 +86,16 @@ export async function getPunchesBetween(
     expand: "employee,location",
     sort: "-punched_at",
   });
+}
+
+// Newest first: enough history to find an open clock-in from before today.
+export async function getRecentPunches(employeeId: string): Promise<Punch[]> {
+  const page = await pb.collection("punches").getList<Punch>(1, 100, {
+    filter: pb.filter("employee = {:employee}", { employee: employeeId }),
+    expand: "employee,location",
+    sort: "-punched_at",
+  });
+  return page.items;
 }
 
 export async function getTimeOff(opts: {
@@ -219,6 +230,15 @@ export async function getPayStubs(runId: string): Promise<PayStub[]> {
 
 export async function getPayRules(): Promise<PayRule[]> {
   return pb.collection("pay_rules").getFullList<PayRule>({ sort: "name" });
+}
+
+// Rate changes by employee, oldest first.
+export async function getPayRates(): Promise<Map<string, PayRate[]>> {
+  const byEmployee = new Map<string, PayRate[]>();
+  for (const row of await pb.collection("pay_rates").getFullList<PayRate>({ sort: "effective_from" })) {
+    byEmployee.set(row.employee, [...(byEmployee.get(row.employee) || []), row]);
+  }
+  return byEmployee;
 }
 
 export async function getPtoEntries(employeeId: string): Promise<PtoEntry[]> {

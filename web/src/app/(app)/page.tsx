@@ -10,6 +10,7 @@ import {
   Inbox,
   MapPin,
   Plus,
+  Repeat,
   Sun,
   Users,
   Wallet,
@@ -21,6 +22,7 @@ import {
   getTimeOff,
   getTimesheets,
   getPunchesBetween,
+  getSwaps,
 } from "@/lib/data";
 import type { Punch, Shift, TimeOffRequest, Timesheet } from "@/lib/types";
 import {
@@ -46,6 +48,7 @@ import {
 } from "@/components/ui";
 import { ClockCard } from "@/components/clock-card";
 import { ShiftRow } from "@/components/shift-row";
+import { PUNCH_LABELS } from "@/lib/punches";
 
 function greeting(tz: string): string {
   const hour = Number(formatInTimeZone(new Date(), tz, "H"));
@@ -66,6 +69,7 @@ export default function TodayPage() {
   const [punches, setPunches] = useState<Punch[]>([]);
   const [timeOff, setTimeOff] = useState<TimeOffRequest[]>([]);
   const [timesheets, setTimesheets] = useState<Timesheet[]>([]);
+  const [swapCount, setSwapCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [now, setNow] = useState("");
@@ -87,7 +91,7 @@ export default function TodayPage() {
         const endIso = toUtcIso(addDaysStr(start, 7), "00:00", tz);
         const dayStart = toUtcIso(today, "00:00", tz);
         const dayEnd = toUtcIso(addDaysStr(today, 1), "00:00", tz);
-        const [weekShifts, dayPunches, requests, sheets] = await Promise.all([
+        const [weekShifts, dayPunches, requests, sheets, swaps] = await Promise.all([
           getShiftsBetween(startIso, endIso),
           isManager ? getPunchesBetween(undefined, dayStart, dayEnd) : Promise.resolve([]),
           getTimeOff(isManager ? { status: "pending" } : { employee: employee?.id }),
@@ -96,12 +100,14 @@ export default function TodayPage() {
             periodStart: `${start} 00:00:00.000Z`,
             periodEnd: `${addDaysStr(start, 6)} 23:59:59.999Z`,
           }),
+          isManager ? getSwaps() : Promise.resolve([]),
         ]);
         if (cancelled) return;
         setShifts(weekShifts);
         setPunches(dayPunches);
         setTimeOff(requests);
         setTimesheets(sheets);
+        setSwapCount(swaps.filter((swap) => swap.status === "accepted").length);
         setError("");
       } catch (err) {
         if (!cancelled) setError(errorMessage(err));
@@ -161,6 +167,9 @@ export default function TodayPage() {
       : nextDate === addDaysStr(today, 1)
         ? "tomorrow"
         : `on ${toDate(next.starts_at).toLocaleDateString(locale, { weekday: "short", month: "short", day: "numeric", timeZone: tz })}`;
+
+  const sheetsToApprove = timesheets.filter((s) => s.status === "submitted" || s.status === "open").length;
+  const needsAttention = openToday.length + timeOff.length + draftCount + swapCount + sheetsToApprove > 0;
 
   if (loading) return <Spinner label="Loading today…" />;
   if (error) {
@@ -287,8 +296,8 @@ export default function TodayPage() {
               <section className="panel-raised">
                 <div className="flex items-center justify-between border-b border-line px-5 py-4">
                   <p className="text-sm font-semibold">Needs attention</p>
-                  <Badge tone={openToday.length + timeOff.length + draftCount > 0 ? "accent" : "success"}>
-                    {openToday.length + timeOff.length + draftCount > 0 ? "Action" : "Clear"}
+                  <Badge tone={needsAttention ? "accent" : "success"}>
+                    {needsAttention ? "Action" : "Clear"}
                   </Badge>
                 </div>
                 <div className="space-y-1 p-2">
@@ -296,7 +305,8 @@ export default function TodayPage() {
                     { href: "/schedule", icon: CalendarPlus, label: "Open shifts today", value: openToday.length },
                     { href: "/schedule", icon: CalendarDays, label: "Draft shifts this week", value: draftCount },
                     { href: "/requests", icon: Inbox, label: "Time off requests", value: timeOff.length },
-                    { href: "/timesheets", icon: Clock3, label: "Timesheets to approve", value: timesheets.filter((s) => s.status === "submitted" || s.status === "open").length },
+                    { href: "/swaps", icon: Repeat, label: "Swaps to approve", value: swapCount },
+                    { href: "/timesheets", icon: Clock3, label: "Timesheets to approve", value: sheetsToApprove },
                   ].map((row) => (
                     <Link
                       key={row.label}
@@ -325,14 +335,14 @@ export default function TodayPage() {
                 <div className="divide-y divide-line">
                   {punches.slice(0, 6).map((p) => (
                     <div key={p.id} className="flex items-center gap-3 px-5 py-2.5">
-                      <span className={`size-1.5 rounded-full ${p.type === "in" ? "bg-sage" : "bg-accent"}`} />
+                      <span className={`size-1.5 rounded-full ${p.type === "out" ? "bg-accent" : p.type === "break_start" ? "bg-gold" : "bg-sage"}`} />
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-xs font-medium">{fullName(p.expand?.employee)}</p>
-                        <p className="text-[10px] text-muted">
-                          {p.type === "in" ? "Clocked in" : "Clocked out"} · {p.expand?.location?.name || "—"}
+                        <p className="text-[11px] text-muted">
+                          {PUNCH_LABELS[p.type]} · {p.expand?.location?.name || "—"}
                         </p>
                       </div>
-                      <span className="font-mono text-[10px] text-muted">{formatTime(p.punched_at, tz)}</span>
+                      <span className="font-mono text-[11px] text-muted">{formatTime(p.punched_at, tz)}</span>
                     </div>
                   ))}
                   {punches.length === 0 && (
@@ -351,7 +361,7 @@ export default function TodayPage() {
                 <div>
                   <p className="text-sm font-semibold">Your week</p>
                   <p className="mt-0.5 text-xs text-muted">
-                    {myShifts.length} shift{myShifts.length === 1 ? "" : "s"} · {hours(myShifts.reduce((sum, s) => sum + durationHours(s.starts_at, s.ends_at), 0))} scheduled
+                    {myShifts.length} shift{myShifts.length === 1 ? "" : "s"} · {hours(myShifts.reduce((sum, s) => sum + durationHours(s.starts_at, s.ends_at) - (s.break_minutes || 0) / 60, 0))} scheduled
                   </p>
                 </div>
                 <Link href="/schedule" className="text-xs font-medium text-accent hover:text-accent-deep">
@@ -414,7 +424,7 @@ export default function TodayPage() {
                   <div key={r.id} className="flex items-center justify-between rounded-lg bg-[#f4f1e9] px-3 py-2">
                     <div>
                       <p className="text-xs font-medium">{titleCase(r.type)}</p>
-                      <p className="text-[10px] text-muted">
+                      <p className="text-[11px] text-muted">
                         {toDate(r.start_date).toLocaleDateString(locale, { month: "short", day: "numeric", timeZone: "UTC" })}
                         {r.start_date.slice(0, 10) !== r.end_date.slice(0, 10) && ` – ${toDate(r.end_date).toLocaleDateString(locale, { month: "short", day: "numeric", timeZone: "UTC" })}`}
                       </p>

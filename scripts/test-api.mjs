@@ -56,6 +56,171 @@ async function waitForHealth() {
   throw new Error("PocketBase did not become healthy");
 }
 
+// Joining, leaving, rate changes, holidays and team size, on people made for this check.
+async function checkPeopleAndPay({ token, company, location, su }) {
+  const post = (path, body, as = token) => request(path, { method: "POST", token: as, body });
+  const patch = (path, body, as = token) => request(path, { method: "PATCH", token: as, body });
+  const ok = (res, label) => { assert.equal(res.status, 200, `${label}: ${JSON.stringify(res.data)}`); return res.data; };
+  const signIn = (identity, password) => post("/api/collections/users/auth-with-password", { identity, password });
+  const person = async (first_name, extra = {}) => ok(await post("/api/collections/employees/records", {
+    company, location, first_name, last_name: "Check", user: "", status: "active", employment_type: "full_time",
+    pay_type: "hourly", pay_rate: 20, max_weekly_hours: 60, hire_date: "2025-01-01 00:00:00.000Z", ...extra,
+  }), `add ${first_name}`);
+  const shift = (employee, day, extra = {}) => post("/api/collections/shifts/records", {
+    company, employee, status: "published", source: "manual", break_minutes: 0, local_date: `${day} 00:00:00.000Z`,
+    local_start: "09:00", local_end: "17:00", starts_at: `${day} 17:00:00.000Z`, ends_at: `${day} 23:00:00.000Z`, ...extra,
+  });
+  const sheetFor = async (employee, start) => (await request(`/api/collections/timesheets/records?filter=${encodeURIComponent(`employee='${employee}' && period_start='${start} 00:00:00.000Z'`)}`, { token })).data.items[0];
+  const generate = async (period_start, period_end) => ok(await post("/api/openroster/timesheets/generate", { period_start, period_end, offsets: Array(8).fill(-480) }), "generate");
+  const approve = async (ids) => ok(await post("/api/openroster/timesheets/approve", { ids }), "approve");
+  const preview = async (period_start, period_end) => ok(await post("/api/openroster/payroll/preview", { period_start, period_end }), "preview");
+  const admin = (await signIn("maya@harborhearth.co", "OpenRoster123!")).data.token;
+
+  await person("NoLoginOne");
+  await person("NoLoginTwo");
+  console.log("PASS several people without a login");
+
+  const temporary = "temp-pass-4821x";
+  const chosen = "my-own-pass-93";
+  const login = ok(await post("/api/collections/users/records", { email: "leaver@example.com", password: temporary, passwordConfirm: temporary, name: "Leaver", role: "employee" }, admin), "create login");
+  const leaver = await person("Leaver", { user: login.id });
+  let session = ok(await signIn("leaver@example.com", temporary), "first sign-in");
+  assert.equal((await request("/api/openroster/bootstrap", { token: session.token })).data.user.must_change_password, true);
+  ok(await patch(`/api/collections/users/records/${login.id}`, { must_change_password: false }, session.token), "patch own login");
+  assert.equal((await request("/api/openroster/bootstrap", { token: session.token })).data.user.must_change_password, true, "the flag cannot be cleared without a new password");
+  for (const password of [temporary, "OpenRoster123!"]) {
+    const refused = await patch(`/api/collections/users/records/${login.id}`, { oldPassword: temporary, password, passwordConfirm: password }, session.token);
+    assert.equal(refused.status, 400, `${password} must be refused`);
+  }
+  ok(await patch(`/api/collections/users/records/${login.id}`, { oldPassword: temporary, password: chosen, passwordConfirm: chosen }, session.token), "choose a password");
+  session = ok(await signIn("leaver@example.com", chosen), "sign in with the new password");
+  assert.equal((await request("/api/openroster/bootstrap", { token: session.token })).data.user.must_change_password, false);
+  console.log("PASS temporary password must be replaced");
+
+  // Worked Monday and Tuesday, then left. Wednesday's unworked shift must not be paid.
+  for (const day of ["2026-02-02", "2026-02-03", "2026-02-04"]) ok(await shift(leaver.id, day), "past shift");
+  const soon = new Date(Date.now() + 70 * 86400000).toISOString().slice(0, 10);
+  const future = ok(await shift(leaver.id, soon), "future shift");
+  const template = ok(await post("/api/collections/shift_templates/records", { company, employee: leaver.id, weekday: "3", start_time: "09:00", end_time: "12:00", active: false }), "template");
+  const punch = (type, at) => post("/api/collections/punches/records", { employee: leaver.id, type, punched_at: at, source: "admin" });
+  ok(await punch("in", "2026-02-02 17:00:00.000Z"), "punch in");
+  const archive = (last, as = token) => patch(`/api/collections/employees/records/${leaver.id}`, { status: "archived", termination_date: `${last} 00:00:00.000Z` }, as);
+  assert.match((await archive("2026-02-03")).data.message, /still clocked in/);
+  ok(await punch("out", "2026-02-02 23:00:00.000Z"), "punch out");
+  assert.match((await archive("2099-01-01")).data.message, /future/);
+  assert.equal((await request(`/api/collections/employees/records/${leaver.id}`, { token })).data.status, "active", "a refused archive changes nothing");
+  ok(await archive("2026-02-03"), "archive");
+  assert.equal((await request("/api/openroster/bootstrap", { token: session.token })).status, 401, "the open session ends");
+  const blocked = await signIn("leaver@example.com", chosen);
+  assert.equal(blocked.status, 403, "sign-in is blocked");
+  assert.match(blocked.data.message, /no longer active/);
+  assert.equal((await post("/api/openroster/clock", { employee: leaver.id, type: "in" })).status, 403, "clock-in is blocked");
+  assert.equal((await request(`/api/collections/shifts/records/${future.id}`, { token })).data.employee, "", "the future shift is open again");
+  assert.equal((await request(`/api/collections/shift_templates/records/${template.id}`, { token })).data.employee, "");
+  assert.match((await shift(leaver.id, soon)).data.message, /no longer active/);
+  await generate("2026-02-02", "2026-02-08");
+  const finalSheet = await sheetFor(leaver.id, "2026-02-02");
+  assert.equal(finalSheet.total_hours, 12, "only days up to the last one are paid");
+  await approve([finalSheet.id]);
+  const finalPay = await preview("2026-02-02", "2026-02-08");
+  assert.equal(finalPay.stubs.find((stub) => stub.employee === leaver.id)?.gross_pay, 240, "a leaver's approved hours are paid");
+  const self = (await request("/api/openroster/bootstrap", { token })).data.employee.id;
+  assert.match((await patch(`/api/collections/employees/records/${self}`, { status: "archived" })).data.message, /your own/);
+  ok(await patch(`/api/collections/employees/records/${leaver.id}`, { status: "active" }), "restore");
+  assert.equal((await signIn("leaver@example.com", chosen)).status, 200, "a restored person can sign in");
+  console.log("PASS archiving ends access and still pays the last hours");
+
+  const raised = await person("Raised");
+  const salaried = await person("Promoted");
+  for (const day of ["2026-02-16", "2026-02-18"]) {
+    ok(await shift(raised.id, day), "shift");
+    ok(await shift(salaried.id, day), "shift");
+  }
+  await generate("2026-02-16", "2026-02-22");
+  await approve([(await sheetFor(raised.id, "2026-02-16")).id, (await sheetFor(salaried.id, "2026-02-16")).id]);
+  ok(await patch(`/api/collections/employees/records/${raised.id}`, { pay_rate: 30, pay_effective_from: "2026-02-18" }), "raise");
+  ok(await patch(`/api/collections/employees/records/${salaried.id}`, { pay_type: "salary", pay_rate: 36500, pay_effective_from: "2026-02-18" }), "move to salary");
+  const mixed = await preview("2026-02-16", "2026-02-22");
+  assert.equal(mixed.stubs.find((stub) => stub.employee === raised.id).gross_pay, 6 * 20 + 6 * 30, "each day keeps its own rate");
+  assert.equal(mixed.stubs.find((stub) => stub.employee === salaried.id).gross_pay, 6 * 20 + 5 * 100);
+  ok(await patch(`/api/collections/employees/records/${raised.id}`, { pay_rate: 25, pay_effective_from: "2026-02-16" }), "backdated correction");
+  assert.equal((await preview("2026-02-16", "2026-02-22")).stubs.find((stub) => stub.employee === raised.id).gross_pay, 12 * 25, "a backdated rate replaces the later one");
+  console.log("PASS rate changes keep past days");
+
+  // Holiday on Friday 13 March: usual Friday staff are paid, others are not.
+  const usual = await person("Usual");
+  const casual = await person("Casual", { employment_type: "casual" });
+  const away = await person("Away");
+  const mondays = await person("Mondays", { employment_type: "part_time" });
+  for (const day of ["2026-02-27", "2026-03-06"]) for (const who of [usual, casual, away]) ok(await shift(who.id, day), "Friday shift");
+  for (const day of ["2026-03-02", "2026-03-09"]) ok(await shift(mondays.id, day), "Monday shift");
+  ok(await post("/api/collections/time_off_requests/records", { employee: away.id, type: "vacation", status: "approved", start_date: "2026-03-09 00:00:00.000Z", end_date: "2026-03-13 00:00:00.000Z", hours: 40 }, su), "leave");
+  ok(await post("/api/collections/holidays/records", { company, name: "Check Day", date: "2026-03-13 00:00:00.000Z", paid: true }), "holiday");
+  await generate("2026-03-09", "2026-03-15");
+  const holidaySheet = await sheetFor(usual.id, "2026-03-09");
+  assert.equal(holidaySheet.holiday_hours, 6, "usual Friday hours");
+  assert.equal(await sheetFor(casual.id, "2026-03-09"), undefined, "casuals get no holiday pay");
+  const awaySheet = await sheetFor(away.id, "2026-03-09");
+  assert.deepEqual([awaySheet.pto_hours, awaySheet.holiday_hours], [40, 0], "a holiday inside leave is paid once");
+  assert.equal((await sheetFor(mondays.id, "2026-03-09")).holiday_hours, 0, "Friday is not a usual day");
+  await approve([holidaySheet.id]);
+  const holidayPay = (await preview("2026-03-09", "2026-03-15")).stubs.find((stub) => stub.employee === usual.id);
+  assert.deepEqual([holidayPay.holiday_pay, holidayPay.gross_pay], [120, 120]);
+  console.log("PASS paid holidays");
+
+  // Hours approved after the draft must be paid or refused, never locked as paid without a stub.
+  const [early, late, tooLate] = [await person("Early"), await person("Late"), await person("TooLate")];
+  for (const who of [early, late, tooLate]) ok(await shift(who.id, "2026-03-24"), "shift");
+  await generate("2026-03-23", "2026-03-29");
+  const week = { period_start: "2026-03-23", period_end: "2026-03-29" };
+  const draft = async () => ok(await post("/api/openroster/payroll/run", week), "draft").run.id;
+  const setRun = (run, status) => post("/api/openroster/payroll/status", { run, status });
+  await approve([(await sheetFor(early.id, "2026-03-23")).id]);
+  const run = await draft();
+  await approve([(await sheetFor(late.id, "2026-03-23")).id]);
+  assert.match((await setRun(run, "approved")).data.message, /Create the draft again/);
+  assert.equal((await patch(`/api/collections/pay_runs/records/${run}`, { status: "approved" })).status, 400, "the record API refuses a stale draft too");
+  assert.equal(await draft(), run, "the draft is replaced");
+  ok(await setRun(run, "approved"), "approve run");
+  const lateSheet = await sheetFor(tooLate.id, "2026-03-23");
+  assert.match((await post("/api/openroster/timesheets/approve", { ids: [lateSheet.id] })).data.message, /already approved/);
+  assert.equal((await patch(`/api/collections/timesheets/records/${lateSheet.id}`, { status: "approved" })).status, 400);
+  ok(await setRun(run, "paid"), "pay run");
+  assert.equal((await sheetFor(late.id, "2026-03-23")).status, "paid");
+  assert.equal((await sheetFor(tooLate.id, "2026-03-23")).status, "open", "unpaid hours stay visible");
+  ok(await setRun(run, "voided"), "void");
+  await approve([lateSheet.id]);
+  await draft();
+  const stubs = (await request(`/api/collections/pay_stubs/records?perPage=500&filter=${encodeURIComponent(`pay_run='${run}'`)}`, { token })).data.items;
+  assert.ok(stubs.length, "voided stubs are kept");
+  const again = (await preview(week.period_start, week.period_end)).stubs;
+  for (const who of [early, late, tooLate]) assert.equal(again.find((stub) => stub.employee === who.id).gross_pay, 120);
+  console.log("PASS late approvals are never skipped");
+
+  const rested = await person("Rested", { pto_balance_hours: 40 });
+  const balance = async () => (await request(`/api/collections/employees/records/${rested.id}`, { token })).data.pto_balance_hours;
+  const leave = async (hours) => ok(await post("/api/collections/time_off_requests/records", { employee: rested.id, type: "vacation", status: "approved", start_date: "2026-05-04 00:00:00.000Z", end_date: "2026-05-04 00:00:00.000Z", hours }), "leave");
+  await leave(8);
+  assert.equal(await balance(), 32, "leave comes off the starting balance");
+  const bonus = ok(await post("/api/collections/pto_entries/records", { company, employee: rested.id, date: "2026-05-01 00:00:00.000Z", type: "adjustment", hours: 4 }), "adjust");
+  assert.equal(await balance(), 36, "an adjustment changes the balance");
+  assert.equal((await request(`/api/collections/pto_entries/records/${bonus.id}`, { method: "DELETE", token })).status, 204);
+  assert.equal(await balance(), 32);
+  ok(await patch(`/api/collections/employees/records/${rested.id}`, { pto_balance_hours: 10 }), "edit balance");
+  await leave(16);
+  assert.equal(await balance(), -6, "an edited balance is kept and can go below zero");
+  console.log("PASS leave balance follows the ledger");
+
+  // More people than the old limits of 300 timesheets and 500 pay stubs.
+  const crew = Array.from({ length: 510 }, (_, i) => `Crew${i}`);
+  while (crew.length) await Promise.all(crew.splice(0, 10).map(async (name) => ok(await shift((await person(name)).id, "2026-04-07"), "crew shift")));
+  assert.ok((await generate("2026-04-06", "2026-04-12")).sheets >= 510, "everyone gets a timesheet");
+  const all = (await Promise.all([1, 2].map((page) => request(`/api/collections/timesheets/records?perPage=500&page=${page}&filter=${encodeURIComponent("period_start='2026-04-06 00:00:00.000Z'")}`, { token })))).flatMap((res) => res.data.items);
+  await approve(all.map((sheet) => sheet.id));
+  assert.ok((await preview("2026-04-06", "2026-04-12")).stubs.filter((stub) => stub.gross_pay === 120).length >= 510, "everyone is paid");
+  console.log("PASS more than 500 people");
+}
+
 async function main() {
   if (!fs.existsSync(PB)) {
     throw new Error("PocketBase binary missing. Run `make pb`.");
@@ -326,10 +491,43 @@ async function main() {
     const generated = await request("/api/openroster/timesheets/generate", {
       method: "POST",
       token,
-      body: { period_start: weekStart, period_end: weekEnd },
+      body: { period_start: weekStart, period_end: weekEnd, offsets },
     });
     assert.equal(generated.status, 200, "timesheet generation");
     assert.ok(generated.data.sheets >= 0);
+
+    // An evening shift crosses midnight UTC; clocking in early must not count the hours on two days.
+    const freeEvening = await request("/api/collections/availability/records", {
+      method: "POST", token, body: { employee: sam.id, weekday: 2, start_time: "16:00", end_time: "22:00" },
+    });
+    assert.equal(freeEvening.status, 200, JSON.stringify(freeEvening.data));
+    const eveningDay = "2026-01-13";
+    const eveningShift = await request("/api/collections/shifts/records", {
+      method: "POST",
+      token,
+      body: {
+        company: bootstrap.data.company.id, employee: sam.id, status: "published", source: "manual", break_minutes: 0,
+        starts_at: "2026-01-14T00:00:00.000Z", ends_at: "2026-01-14T06:00:00.000Z",
+        local_date: `${eveningDay} 00:00:00.000Z`, local_start: "16:00", local_end: "22:00",
+      },
+    });
+    assert.equal(eveningShift.status, 200, JSON.stringify(eveningShift.data));
+    for (const [type, punched_at] of [["in", "2026-01-13T23:55:00.000Z"], ["out", "2026-01-14T06:00:00.000Z"]]) {
+      const punch = await request("/api/collections/punches/records", {
+        method: "POST", token, body: { employee: sam.id, type, punched_at, source: "admin" },
+      });
+      assert.equal(punch.status, 200, JSON.stringify(punch.data));
+    }
+    const eveningWeek = await request("/api/openroster/timesheets/generate", {
+      method: "POST",
+      token,
+      body: { period_start: "2026-01-12", period_end: "2026-01-18", offsets: Array(8).fill(-480) },
+    });
+    assert.equal(eveningWeek.status, 200);
+    const eveningSheets = await request(`/api/collections/timesheets/records?filter=${encodeURIComponent(`employee='${sam.id}' && period_start='2026-01-12 00:00:00.000Z'`)}`, { token });
+    const worked = eveningSheets.data.items[0].regular_hours + eveningSheets.data.items[0].overtime_hours;
+    assert.ok(Math.abs(worked - 6) < 0.3, `evening shift counted once, got ${worked}h`);
+    await request(`/api/collections/availability/records/${freeEvening.data.id}`, { method: "DELETE", token });
     console.log("PASS timesheet generation");
 
     const openSheetsRes = await request("/api/collections/timesheets/records?perPage=50", { token });
@@ -976,6 +1174,13 @@ async function main() {
     const runs = await request("/api/collections/pay_runs/records?perPage=5", { token });
     assert.ok(runs.data.items.length > 0);
     const run = runs.data.items[0];
+    // Timesheets were approved since the seeded draft, so it has to be created again.
+    const redraft = await request("/api/openroster/payroll/run", {
+      method: "POST",
+      token,
+      body: { period_start: run.period_start.slice(0, 10), period_end: run.period_end.slice(0, 10) },
+    });
+    assert.equal(redraft.data.run?.id, run.id, "the draft is replaced");
 
     const approve = await request("/api/openroster/payroll/status", {
       method: "POST",
@@ -1113,6 +1318,8 @@ async function main() {
       assert.equal(edit.ok, false, "approved/paid timesheet hours must be locked");
       console.log("PASS timesheet lock");
     }
+
+    await checkPeopleAndPay({ token, company: bootstrap.data.company.id, location: sam.location, su });
 
     const setupAgain = await request("/api/openroster/setup", {
       method: "POST",

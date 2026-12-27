@@ -10,6 +10,7 @@ import {
   addDaysStr,
   dateInTz,
   durationHours,
+  formatDateTime,
   formatInTimeZone,
   formatTime,
   toDate,
@@ -23,6 +24,7 @@ import { ClockCard } from "@/components/clock-card";
 import { ShiftRow } from "@/components/shift-row";
 import { useToast } from "@/lib/toast";
 import { downloadCsv } from "@/lib/csv";
+import { currentPunches, PUNCH_LABELS, workedMs } from "@/lib/punches";
 
 export default function TimeClockPage() {
   const { company, employee, isManager } = useAuth();
@@ -31,7 +33,7 @@ export default function TimeClockPage() {
   const today = todayIn(tz);
   const start = weekStart(today, Number(company?.week_start ?? "1"));
 
-  const [punches, setPunches] = useState<Punch[]>([]);
+  const [recentPunches, setRecentPunches] = useState<Punch[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [myShifts, setMyShifts] = useState<Shift[]>([]);
   const [sheets, setSheets] = useState<Timesheet[]>([]);
@@ -49,17 +51,17 @@ export default function TimeClockPage() {
   const load = useCallback(async () => {
     if (!company) return;
     try {
-      const dayStart = toUtcIso(today, "00:00", tz);
       const dayEnd = toUtcIso(addDaysStr(today, 1), "00:00", tz);
       const weekStartIso = toUtcIso(start, "00:00", tz);
       const weekEndIso = toUtcIso(addDaysStr(start, 7), "00:00", tz);
       const [dayPunches, emps, shifts, timesheets] = await Promise.all([
-        getPunchesBetween(undefined, dayStart, dayEnd),
+        // shortcut: a clock-in left open over a week drops off this list, page back further if that happens
+        getPunchesBetween(undefined, toUtcIso(addDaysStr(today, -7), "00:00", tz), dayEnd),
         isManager ? getEmployees() : Promise.resolve([]),
         employee ? getShiftsBetween(weekStartIso, weekEndIso, { employee: employee.id }) : Promise.resolve([]),
         employee ? getTimesheets({ employee: employee.id, periodStart: `${start} 00:00:00.000Z`, periodEnd: `${addDaysStr(start, 6)} 23:59:59.999Z` }) : Promise.resolve([]),
       ]);
-      setPunches(dayPunches);
+      setRecentPunches(dayPunches);
       setEmployees(emps);
       setMyShifts(shifts);
       setSheets(timesheets);
@@ -124,6 +126,7 @@ export default function TimeClockPage() {
   async function savePunch() {
     if (!editingPunch) return
     try {
+      if (!punchForm.punched_at) throw new Error("Choose the corrected time.")
       const [date, time] = punchForm.punched_at.split("T")
       await pb.send("/api/openroster/punches/correct", {
         method: "POST",
@@ -146,44 +149,26 @@ export default function TimeClockPage() {
     if (isManager && !selected && employee) setSelected(employee.id);
   }, [isManager, selected, employee]);
 
-  const onClock = useMemo(() => {
-    const latest = new Map<string, Punch>();
-    for (const p of punches) {
-      const current = latest.get(p.employee);
-      if (!current || +toDate(p.punched_at) > +toDate(current.punched_at)) {
-        latest.set(p.employee, p);
-      }
-    }
-    return Array.from(latest.values()).filter((p) => p.type === "in");
-  }, [punches]);
+  const dayStartMs = Date.parse(toUtcIso(today, "00:00", tz));
+  const punches = recentPunches.filter((p) => +toDate(p.punched_at) >= dayStartMs);
 
-  const workedByEmployee = useMemo(() => {
-    const map = new Map<string, number>();
+  const onClock = useMemo(() => {
     const byEmployee = new Map<string, Punch[]>();
-    for (const p of punches) {
-      const list = byEmployee.get(p.employee) || [];
-      list.push(p);
-      byEmployee.set(p.employee, list);
+    for (const p of [...recentPunches].reverse()) {
+      byEmployee.set(p.employee, [...(byEmployee.get(p.employee) || []), p]);
     }
-    for (const [id, list] of byEmployee) {
-      const sorted = list.sort((a, b) => +toDate(a.punched_at) - +toDate(b.punched_at));
-      let total = 0;
-      let openAt: number | null = null;
-      for (const p of sorted) {
-        if (p.type === "in") openAt = +toDate(p.punched_at);
-        else if (openAt !== null) {
-          total += +toDate(p.punched_at) - openAt;
-          openAt = null;
-        }
-      }
-      if (openAt !== null) total += Date.now() - openAt;
-      map.set(id, total);
-    }
-    return map;
-  }, [punches]);
+    return Array.from(byEmployee.values())
+      .map((rows) => currentPunches(rows, dayStartMs))
+      .filter((rows) => rows.length && rows[rows.length - 1].type !== "out")
+      .map((rows) => ({
+        latest: rows[rows.length - 1],
+        since: rows.findLast((row) => row.type === "in") || rows[0],
+        worked: workedMs(rows, Date.now()),
+      }));
+  }, [recentPunches, dayStartMs]);
 
   const todayShift = myShifts.find((s) => dateInTz(s.starts_at, tz) === today);
-  const weekHours = myShifts.reduce((sum, s) => sum + durationHours(s.starts_at, s.ends_at), 0);
+  const weekHours = myShifts.reduce((sum, s) => sum + durationHours(s.starts_at, s.ends_at) - (s.break_minutes || 0) / 60, 0);
   const sheet = sheets[0];
 
   if (loading) return <Spinner label="Loading time clock…" />;
@@ -265,7 +250,7 @@ export default function TimeClockPage() {
                     ))}
                   </Select>
                   <div className="mt-2 flex items-center justify-between">
-                    <p className="text-[10px] text-muted">
+                    <p className="text-[11px] text-muted">
                       {kiosk?.enabled ? "Kiosk unlocked for this session." : "No kiosk PIN configured. Set one in Settings."}
                     </p>
                     {kiosk?.enabled && (
@@ -322,34 +307,35 @@ export default function TimeClockPage() {
               <div className="flex items-center justify-between border-b border-line px-5 py-4">
                 <div>
                   <p className="text-sm font-semibold">On the clock now</p>
-                  <p className="mt-0.5 text-xs text-muted">{onClock.length} working · {punches.length} punches today</p>
+                  <p className="mt-0.5 text-xs text-muted">{onClock.length} on the clock · {punches.length} punches today</p>
                 </div>
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-[#cddfd3] bg-[#e5efe7] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#2f5c47]">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-[#cddfd3] bg-[#e5efe7] px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-[#2f5c47]">
                   <span className="size-1.5 animate-pulse rounded-full bg-sage" /> Live
                 </span>
               </div>
               <div className="divide-y divide-line">
-                {onClock.map((p) => {
+                {onClock.map(({ latest: p, since, worked }) => {
                   const emp = p.expand?.employee;
-                  const worked = workedByEmployee.get(p.employee) || 0;
+                  const sinceToday = +toDate(since.punched_at) >= dayStartMs;
                   return (
                     <div key={p.id} className="flex items-center gap-3 px-5 py-3">
                       <Avatar name={fullName(emp)} id={p.employee} size="sm" />
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-xs font-semibold">{fullName(emp)}</p>
-                        <p className="mt-0.5 flex items-center gap-1 text-[10px] text-muted">
+                        <p className="mt-0.5 flex items-center gap-1 text-[11px] text-muted">
                           <MapPin className="size-2.5" />
-                          {p.expand?.location?.name || "Location not set"} · in at {formatTime(p.punched_at, tz)}
+                          {p.expand?.location?.name || "Location not set"} · in at {sinceToday ? formatTime(since.punched_at, tz) : formatDateTime(since.punched_at, tz)}
                         </p>
                       </div>
+                      {p.type === "break_start" && <Badge tone="warning">On break</Badge>}
                       <div className="text-right">
                         <p className="font-mono text-xs tabular">{(worked / 3600000).toFixed(2)}h</p>
-                        <p className="text-[9px] text-muted">today</p>
+                        <p className="text-[11px] text-muted">worked</p>
                       </div>
                       <button
                         onClick={() => setSelected(p.employee)}
                         className="ml-1 rounded-md p-1.5 text-muted transition hover:bg-black/5 hover:text-ink"
-                        title="Open this person's clock"
+                        title="Open this person's clock" aria-label={`Open ${fullName(emp)}'s clock`}
                       >
                         <Clock3 className="size-3.5" />
                       </button>
@@ -376,13 +362,13 @@ export default function TimeClockPage() {
                   </span>
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-xs font-medium">
-                      {isManager ? fullName(p.expand?.employee) : p.type === "in" ? "Clocked in" : p.type === "out" ? "Clocked out" : p.type === "break_start" ? "Break started" : "Break ended"}
+                      {isManager ? fullName(p.expand?.employee) : PUNCH_LABELS[p.type]}
                     </p>
-                    <p className="text-[10px] text-muted">{p.expand?.location?.name || "—"} · {p.source || "web"}</p>
+                    <p className="text-[11px] text-muted">{isManager ? `${PUNCH_LABELS[p.type]} · ` : ""}{p.expand?.location?.name || "—"} · {p.source || "web"}</p>
                   </div>
-                  <span className="font-mono text-[10px] text-muted">{formatTime(p.punched_at, tz)}</span>
+                  <span className="font-mono text-[11px] text-muted">{formatTime(p.punched_at, tz)}</span>
                   {isManager && (
-                    <button onClick={() => openPunch(p)} className="rounded-md p-1 text-muted hover:bg-black/5 hover:text-ink" title="Correct punch">
+                    <button onClick={() => openPunch(p)} className="rounded-md p-1 text-muted hover:bg-black/5 hover:text-ink" title="Correct punch" aria-label="Correct punch">
                       <Pencil className="size-3.5" />
                     </button>
                   )}
@@ -413,6 +399,8 @@ export default function TimeClockPage() {
               <Label>Type</Label>
               <Select value={punchForm.type} onChange={(e) => setPunchForm({ ...punchForm, type: e.target.value })}>
                 <option value="in">Clock in</option>
+                <option value="break_start">Break start</option>
+                <option value="break_end">Break end</option>
                 <option value="out">Clock out</option>
               </Select>
             </div>

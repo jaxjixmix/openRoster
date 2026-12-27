@@ -62,6 +62,7 @@ export function roleLabel(role?: string): string {
 export function employmentLabel(type?: string): string {
   if (type === "full_time") return "Full-time";
   if (type === "part_time") return "Part-time";
+  if (type === "casual") return "Casual";
   if (type === "contractor") return "Contractor";
   return "—";
 }
@@ -82,4 +83,16 @@ export function titleCase(value?: string): string {
 
 export function percent(value?: number): string {
   return `${(Number(value) || 0).toFixed(1)}%`;
+}
+
+// Leave is charged for weekdays, or for every day when it only covers a weekend. Matches leaveDays in pb/pb_hooks/lib.js.
+export function leaveHours(start: string, end: string): number {
+  if (!start || !end || end < start) return 0;
+  let days = 0;
+  let weekdays = 0;
+  for (let at = Date.parse(start); at <= Date.parse(end); at += 86400000) {
+    days++;
+    if (new Date(at).getUTCDay() % 6 !== 0) weekdays++;
+  }
+  return 8 * (weekdays || days);
 }

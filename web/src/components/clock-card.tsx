@@ -3,10 +3,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Clock3, Coffee, LogIn, LogOut, MapPin, RefreshCw, WifiOff } from "lucide-react";
 import { pb } from "@/lib/pb";
-import { getPunchesBetween, errorMessage } from "@/lib/data";
-import { addDaysStr, dateInTz, formatTime, toDate, todayIn, toUtcIso, tzOffsetForDate } from "@/lib/dates";
+import { getRecentPunches, errorMessage } from "@/lib/data";
+import { dateInTz, formatDateTime, formatTime, toDate, todayIn, toUtcIso, tzOffsetForDate } from "@/lib/dates";
 import { enqueuePunch, getQueuedPunches, removeQueuedPunch, type QueuedPunchType } from "@/lib/offline-punches";
 import type { Punch } from "@/lib/types";
+import { currentPunches, workedMs as workedTime } from "@/lib/punches";
 import { useAuth } from "@/lib/auth";
 import { Button, ErrorNote } from "@/components/ui";
 import { useToast } from "@/lib/toast";
@@ -43,11 +44,9 @@ export function ClockCard({
   const [online, setOnline] = useState(true);
   const [queuedCount, setQueuedCount] = useState(0);
 
-  const queuedPunchesToday = useCallback((): Punch[] => {
+  const queuedPunches = useCallback((): Punch[] => {
     if (!targetId) return [];
-    const todayKey = todayIn(tz);
     return getQueuedPunches(targetId)
-      .filter((item) => dateInTz(item.punched_at, tz) === todayKey)
       .map((item): Punch => ({
         id: `offline:${item.id}`,
         collectionId: "",
@@ -60,28 +59,26 @@ export function ClockCard({
         source: "offline",
         queued: true,
       }));
-  }, [targetId, tz]);
+  }, [targetId]);
 
   const load = useCallback(async () => {
     if (!targetId) return;
+    const show = (rows: Punch[]) => {
+      const sorted = [...rows, ...queuedPunches()].sort((a, b) => +toDate(a.punched_at) - +toDate(b.punched_at));
+      setPunches(currentPunches(sorted, Date.parse(toUtcIso(todayIn(tz), "00:00", tz))));
+    };
     try {
-      const today = todayIn(tz);
-      const start = toUtcIso(today, "00:00", tz);
-      const end = toUtcIso(addDaysStr(today, 1), "00:00", tz);
-      const rows = await getPunchesBetween(targetId, start, end);
-      const queued = queuedPunchesToday();
-      setPunches([...rows, ...queued].sort((a, b) => +toDate(a.punched_at) - +toDate(b.punched_at)));
+      show(await getRecentPunches(targetId));
       setQueuedCount(getQueuedPunches(targetId).length);
       setError("");
     } catch (err) {
-      const queued = queuedPunchesToday();
-      setPunches(queued.sort((a, b) => +toDate(a.punched_at) - +toDate(b.punched_at)));
+      show([]);
       setQueuedCount(getQueuedPunches(targetId).length);
       setError(navigator.onLine ? errorMessage(err) : "");
     } finally {
       setLoading(false);
     }
-  }, [targetId, tz, queuedPunchesToday]);
+  }, [targetId, tz, queuedPunches]);
 
   const sync = useCallback(async () => {
     if (!targetId) return;
@@ -176,36 +173,12 @@ export function ClockCard({
     return null;
   }, [punches]);
 
-  const workedMs = useMemo(() => {
-    let total = 0;
-    let openAt: number | null = null;
-    let breakAt: number | null = null;
-    let breakMs = 0;
-    for (const p of punches) {
-      const t = +toDate(p.punched_at);
-      if (p.type === "in") {
-        openAt = t;
-        breakAt = null;
-        breakMs = 0;
-      } else if (p.type === "break_start") {
-        breakAt = t;
-      } else if (p.type === "break_end") {
-        if (breakAt !== null) {
-          breakMs += Math.max(0, t - breakAt);
-          breakAt = null;
-        }
-      } else if (p.type === "out" && openAt !== null) {
-        total += Math.max(0, t - openAt - breakMs);
-        openAt = null;
-        breakAt = null;
-        breakMs = 0;
-      }
-    }
-    if (openAt !== null) {
-      total += Math.max(0, now - openAt - breakMs - (breakAt !== null ? now - breakAt : 0));
-    }
-    return total;
-  }, [punches, now]);
+  const workedMs = workedTime(punches, now);
+  const today = todayIn(tz);
+  const clockLabel = (ms: number) => {
+    const iso = new Date(ms).toISOString();
+    return dateInTz(iso, tz) === today ? formatTime(iso, tz) : formatDateTime(iso, tz);
+  };
 
   async function position(): Promise<{ lat?: number; lng?: number }> {
     if (typeof navigator === "undefined" || !navigator.geolocation) return {}
@@ -282,29 +255,25 @@ export function ClockCard({
         )}
         <div className="relative flex items-start justify-between gap-4">
           <div>
-            <div className="flex items-center gap-2 text-[10px] uppercase tracking-[0.16em] text-[#a7a18f]">
+            <div className="flex items-center gap-2 text-[11px] uppercase tracking-[0.16em] text-[#a7a18f]">
               <Clock3 className="size-3.5" />
-              {onBreak ? t("clock.onBreak") : clockedIn ? t("clock.onClock") : t("clock.off")}
+              {onBreak ? t("clock.onBreak") : clockedIn ? t("clock.onClock") : t("clock.offClock")}
             </div>
             <div className="mt-3 font-mono text-[34px] font-medium leading-none tracking-[-0.04em] tabular sm:text-[42px]">
               {clockedIn ? elapsedLabel(workedMs) : todayLabel}
             </div>
             <p className="mt-2 text-xs text-[#a7a18f]">
               {clockedIn
-                ? `${onBreak ? t("clock.onBreakSince", { time: formatTime(new Date(punches[punches.length - 1].punched_at).toISOString(), tz) }) : t("clock.clockedInAt", { time: currentInAt ? formatTime(new Date(currentInAt).toISOString(), tz) : "—" })} · ${(workedMs / 3600000).toFixed(2)}h today`
+                ? `${onBreak ? t("clock.onBreakSince", { time: clockLabel(+toDate(punches[punches.length - 1].punched_at)) }) : t("clock.clockedInAt", { time: currentInAt ? clockLabel(currentInAt) : "—" })} · ${(workedMs / 3600000).toFixed(2)}h`
                 : t("clock.clockedOut")}
             </p>
           </div>
-          <span
-            className={`mt-1 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider ${
-              clockedIn
-                ? "border-[#4b7a61] bg-[#22382c] text-[#a9d7ba]"
-                : "border-white/15 bg-white/5 text-[#a7a18f]"
-            }`}
-          >
-            <span className={`size-1.5 rounded-full ${clockedIn ? "animate-pulse bg-[#7fc79a]" : "bg-[#6d685b]"}`} />
-            {onBreak ? t("clock.onBreak") : clockedIn ? t("clock.working") : t("clock.off")}
-          </span>
+          {clockedIn && (
+            <span className="mt-1 inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[#4b7a61] bg-[#22382c] px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-[#a9d7ba]">
+              <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-[#7fc79a]" />
+              {onBreak ? t("clock.onBreak") : t("clock.working")}
+            </span>
+          )}
         </div>
       </div>
 
@@ -340,7 +309,7 @@ export function ClockCard({
               </Button>
             </>
           )}
-          <Button variant="ghost" size="icon" onClick={() => void load()} title="Refresh punches">
+          <Button variant="ghost" size="icon" onClick={() => void load()} title="Refresh punches" aria-label="Refresh punches">
             <RefreshCw className="size-4" />
           </Button>
         </div>
@@ -356,15 +325,15 @@ export function ClockCard({
                   <span className="flex items-center gap-1.5 text-muted">
                     {p.type === "in" ? <LogIn className="size-3 text-sage" /> : p.type === "break_start" ? <Coffee className="size-3 text-gold" /> : p.type === "break_end" ? <Coffee className="size-3 text-sage" /> : <LogOut className="size-3 text-accent" />}
                     {p.type === "in" ? t("clock.in") : p.type === "out" ? t("clock.out") : p.type === "break_start" ? t("clock.break") : t("clock.breakEnd")}
-                    {p.queued && <span className="rounded bg-gold/20 px-1 text-[9px] uppercase tracking-wide text-ink">{t("clock.queued")}</span>}
+                    {p.queued && <span className="rounded bg-gold/20 px-1 text-[11px] uppercase tracking-wide text-ink">{t("clock.queued")}</span>}
                     {p.expand?.location && (
-                      <span className="hidden items-center gap-0.5 text-[10px] text-muted/70 sm:flex">
+                      <span className="hidden items-center gap-0.5 text-[11px] text-muted/70 sm:flex">
                         <MapPin className="size-2.5" />
                         {p.expand.location.name}
                       </span>
                     )}
                   </span>
-                  <span className="font-mono text-[11px] tabular text-ink">{formatTime(p.punched_at, tz)}</span>
+                  <span className="font-mono text-[11px] tabular text-ink">{clockLabel(+toDate(p.punched_at))}</span>
                 </div>
               ))}
             </div>
@@ -373,7 +342,7 @@ export function ClockCard({
         {!loading && punches.length === 0 && !isManager && (
           <p className="mt-3 text-[11px] text-muted">{t("clock.noPunches")}</p>
         )}
-        <p className="mt-3 text-[10px] leading-relaxed text-muted/70">
+        <p className="mt-3 text-[11px] leading-relaxed text-muted/70">
           Location is checked when your browser shares it. The punch is saved in UTC.
         </p>
       </div>

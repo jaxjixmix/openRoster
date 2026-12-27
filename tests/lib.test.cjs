@@ -566,7 +566,7 @@ test("a legacy keyless employee still blocks a duplicate PIN", () => {
       if (filter.includes("kiosk_pin_hash != ''")) out = out.filter((row) => row.getString("kiosk_pin_hash") !== "");
       if (filter.includes("kiosk_pin_key = ''")) out = out.filter((row) => row.getString("kiosk_pin_key") === "");
       if (filter.includes("id != {:ignore}")) out = out.filter((row) => row.getString("id") !== params.ignore);
-      return out.slice(0, limit);
+      return out.slice(0, limit || undefined);
     },
   };
   assert.equal(h.kioskPinTakenByLegacy(app, "co1", "4821", "owner", "pepper"), true);
@@ -583,4 +583,101 @@ test("a locked response can carry a pin-rejected discriminator", () => {
   const manager = h.kioskLocked(e, "Locked.", 0, { manager_unlock: true });
   assert.equal(manager.body.data.manager_unlock, true);
   assert.equal(manager.body.data.retry_after, 0);
+});
+
+// ------------------------------------------------------------------ local days, leave and pay periods
+const LA_WINTER = Array(8).fill(-480);
+const punchApp = (rows) => ({
+  findRecordsByFilter: () => rows.map(([type, punched_at]) => record({ type, punched_at })),
+});
+const shiftRow = (local_date, starts_at, ends_at) => record({ local_date: local_date + " 00:00:00.000Z", starts_at, ends_at });
+
+test("an evening shift with an early clock-in lands on one local day", () => {
+  // 4pm-10pm on Dec 1 in Los Angeles, clocked in at 3:55pm: the UTC date changes in between.
+  const app = punchApp([["in", "2026-12-01 23:55:00.000Z"], ["out", "2026-12-02 06:00:00.000Z"]]);
+  const shifts = [shiftRow("2026-12-01", "2026-12-02 00:00:00.000Z", "2026-12-02 06:00:00.000Z")];
+  assert.deepEqual(h.workedMinutesByDay(app, "e", "2026-11-30", "2026-12-06", 0, LA_WINTER, shifts), { "2026-12-01": 365 });
+  assert.deepEqual(h.workedMinutesByDay(app, "e", "2026-11-30", "2026-12-06", 0, LA_WINTER, []), { "2026-12-01": 365 });
+});
+
+test("Sunday night work belongs to the week it started in, once", () => {
+  const app = punchApp([["in", "2026-12-07 05:00:00.000Z"], ["out", "2026-12-07 10:00:00.000Z"]]); // Sun 9pm - Mon 2am
+  assert.deepEqual(h.workedMinutesByDay(app, "e", "2026-11-30", "2026-12-06", 0, LA_WINTER), { "2026-12-06": 300 });
+  assert.deepEqual(h.workedMinutesByDay(app, "e", "2026-12-07", "2026-12-13", 0, LA_WINTER), {});
+});
+
+test("a clock-in just before midnight follows its shift", () => {
+  const app = punchApp([["in", "2026-12-07 07:55:00.000Z"], ["out", "2026-12-07 14:00:00.000Z"]]);
+  const shifts = [shiftRow("2026-12-07", "2026-12-07 08:00:00.000Z", "2026-12-07 14:00:00.000Z")];
+  assert.deepEqual(h.workedMinutesByDay(app, "e", "2026-11-30", "2026-12-06", 0, LA_WINTER, shifts), {});
+  assert.deepEqual(h.workedMinutesByDay(app, "e", "2026-12-07", "2026-12-13", 0, LA_WINTER, shifts), { "2026-12-07": 365 });
+});
+
+test("days follow the clocks when daylight saving ends", () => {
+  const offsets = [-420, -420, -420, -420, -420, -420, -420, -480]; // Mon Oct 26 - Mon Nov 2 2026
+  const app = punchApp([["in", "2026-11-02 07:30:00.000Z"], ["out", "2026-11-02 07:59:00.000Z"]]); // Sun 11:30pm PST
+  assert.deepEqual(h.workedMinutesByDay(app, "e", "2026-10-26", "2026-11-01", 0, offsets), { "2026-11-01": 29 });
+});
+
+test("availability covers overnight shifts only when both sides are free", () => {
+  const w = (weekday, start_time, end_time) => record({ weekday, start_time, end_time });
+  const at = (hours) => hours * 60;
+  assert.equal(h.availabilityCovers([w(1, "09:00", "17:00")], 1, at(9), at(17)), true);
+  assert.equal(h.availabilityCovers([w(1, "09:00", "17:00")], 1, at(10), at(2)), false);
+  assert.equal(h.availabilityCovers([w(1, "00:00", "23:59")], 1, at(18), at(2)), false);
+  assert.equal(h.availabilityCovers([w(1, "00:00", "23:59"), w(2, "00:00", "23:59")], 1, at(18), at(2)), true);
+  assert.equal(h.availabilityCovers([w(6, "18:00", "03:00")], 6, at(18), at(2)), true);
+  assert.equal(h.availabilityCovers([w(6, "18:00", "03:00")], 0, at(1), at(3)), true);
+});
+
+test("leave across two weeks is split, and unpaid leave is never paid", () => {
+  const leave = (extra) => record({ type: "vacation", start_date: "2026-12-03 00:00:00.000Z", end_date: "2026-12-08 00:00:00.000Z", hours: 32, ...extra });
+  assert.deepEqual(h.paidLeaveByDay(leave(), "2026-11-30", "2026-12-06"), { "2026-12-03": 8, "2026-12-04": 8 });
+  assert.deepEqual(h.paidLeaveByDay(leave(), "2026-12-07", "2026-12-13"), { "2026-12-07": 8, "2026-12-08": 8 });
+  assert.deepEqual(h.paidLeaveByDay(leave({ type: "unpaid" }), "2026-11-30", "2026-12-06"), {});
+});
+
+test("weekly overtime follows the company's week start", () => {
+  const byDay = {};
+  for (let day = 6; day <= 11; day++) byDay["2026-12-" + String(day).padStart(2, "0")] = 480; // Sun-Fri
+  assert.equal(h.computeTimesheetHours(byDay, 0, 40, 0).overtime, 8);
+  assert.equal(h.computeTimesheetHours(byDay, 0, 40, 1).overtime, 0);
+});
+
+test("a biweekly pay period adds up both weekly timesheets", () => {
+  const sheet = (regular_hours, period_start) => record({ employee: "e1", status: "approved", regular_hours, period_start });
+  const person = Object.assign(employee(), { id: "e1" });
+  const firm = Object.assign(company(), { id: "c1" });
+  const app = {
+    findFirstRecordByFilter: () => { throw new Error("no profile"); },
+    findRecordsByFilter: (name) => ({ companies: [firm], timesheets: [sheet(40, "2026-11-30"), sheet(30, "2026-12-07")], employees: [person] })[name] || [],
+  };
+  const result = h.payrollPayload(app, { id: "u1" }, { period_start: "2026-11-30", period_end: "2026-12-13" }, false);
+  assert.equal(result.stubs[0].regular_hours, 70);
+  assert.equal(result.totals.gross, 1400);
+});
+
+test("a raise only changes pay from its start date", () => {
+  const history = [record({ effective_from: "1970-01-01 00:00:00.000Z", pay_type: "hourly", pay_rate: 20 }), record({ effective_from: "2026-12-09 00:00:00.000Z", pay_type: "hourly", pay_rate: 30 })];
+  const raised = employee({ pay_rate: 30 });
+  const days = { "2026-12-08": { regular: 8 }, "2026-12-09": { regular: 8, overtime: 2, holiday: 1 } };
+  const stub = h.buildStub(company(), raised, { lines: h.payLines(history, raised, days, "2026-12-07", "2026-12-13") }, []);
+  assert.equal(stub.regular_pay, 8 * 20 + 8 * 30);
+  assert.equal(stub.overtime_pay, 2 * 30 * 1.5);
+  assert.equal(stub.holiday_pay, 30);
+  assert.equal(stub.gross_pay, 520);
+  assert.equal(h.rateOn(undefined, raised, "2026-12-01").rate, 30);
+});
+
+test("a salaried leaver is paid up to their last day", () => {
+  const leaver = employee({ pay_type: "salary", pay_rate: 73000, termination_date: "2026-12-10 00:00:00.000Z" });
+  assert.equal(h.payLines([], leaver, {}, "2026-12-07", "2026-12-20")[0].days, 4);
+});
+
+test("a holiday pays the usual hours for that weekday", () => {
+  const fridays = { "2026-12-18": 8, "2026-12-11": 6, "2026-12-04": 7 };
+  assert.equal(h.usualHours(fridays, "2026-12-25", ""), 7);
+  assert.equal(h.usualHours({ "2026-12-18": 8 }, "2026-12-25", ""), 0, "one week in four is not usual");
+  assert.equal(h.usualHours({ "2026-12-18": 8 }, "2026-12-25", "2026-12-14"), 8, "a new starter only has one week to go by");
+  assert.equal(h.usualHours({ "2026-12-17": 8 }, "2026-12-25", ""), 0, "another weekday does not count");
 });

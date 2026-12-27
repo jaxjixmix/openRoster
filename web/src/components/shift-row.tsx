@@ -62,9 +62,9 @@ export function ShiftRow({
       <div className="shrink-0 text-right">
         {employee ? (
           <div className="flex items-center gap-2">
-            <div className="hidden text-right sm:block">
-              <p className="text-xs font-medium">{fullName(employee)}</p>
-              <p className="text-[10px] text-muted">{employee.expand?.position?.name || ""}</p>
+            <div className="max-w-28 text-right sm:max-w-none">
+              <p className="truncate text-xs font-medium">{fullName(employee)}</p>
+              <p className="hidden text-[11px] text-muted sm:block">{employee.expand?.position?.name || ""}</p>
             </div>
             <Avatar name={fullName(employee)} id={employee.id} size={compact ? "xs" : "sm"} />
           </div>

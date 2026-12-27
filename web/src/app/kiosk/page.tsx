@@ -459,7 +459,7 @@ export default function KioskPage() {
                 <p><span className="mr-3 font-mono text-[#c4512c]">03</span> Enter it here, once, on this tablet.</p>
               </div>
             </div>
-            <p className="relative text-[10px] leading-relaxed text-[#6f6a5b]">Alpha software. Payroll is a preview/export, not tax filing or direct deposit.</p>
+            <p className="relative text-[11px] leading-relaxed text-[#6f6a5b]">Alpha software. Payroll is a preview/export, not tax filing or direct deposit.</p>
           </section>
 
           <section className="flex items-center justify-center bg-paper px-6 py-12 text-ink">
@@ -474,7 +474,7 @@ export default function KioskPage() {
                   Ask a manager for a pairing code in Settings → Kiosk mode. It expires in 10 minutes.
                 </p>
                 <form onSubmit={pair} className="mt-7">
-                  <label htmlFor="pair-code" className="text-[10px] uppercase tracking-[0.16em] text-muted">Six-digit code</label>
+                  <label htmlFor="pair-code" className="text-[11px] uppercase tracking-[0.16em] text-muted">Six-digit code</label>
                   <input
                     id="pair-code"
                     value={pairCode}
@@ -489,7 +489,7 @@ export default function KioskPage() {
                     Pair tablet
                   </Button>
                 </form>
-                <p className="mt-5 text-[10px] leading-relaxed text-muted">Device tokens are clock-only and revocable from Settings.</p>
+                <p className="mt-5 text-[11px] leading-relaxed text-muted">Device tokens are clock-only and revocable from Settings.</p>
               </div>
             </div>
           </section>
@@ -516,7 +516,7 @@ export default function KioskPage() {
           </div>
 
           <div className="relative mt-14">
-            <p className="text-[10px] uppercase tracking-[0.2em] text-[#8e8878]">{roster.device.location_name}</p>
+            <p className="text-[11px] uppercase tracking-[0.2em] text-[#8e8878]">{roster.device.location_name}</p>
             <p className="mt-3 whitespace-nowrap font-mono text-[56px] font-semibold leading-none tracking-[-0.06em] tabular">{timeLabel}</p>
             <p className="mt-3 text-sm text-[#a7a18f]">{dateLabel}</p>
           </div>
@@ -537,7 +537,7 @@ export default function KioskPage() {
               <Button variant="outline" size="icon" onClick={() => void load()} aria-label="Refresh roster" className="border-white/15 bg-white/5 text-[#f4f1e8] hover:bg-white/10"><RefreshCw className="size-4" /></Button>
               <Button variant="outline" size="icon" onClick={fullscreen} aria-label="Fullscreen" className="border-white/15 bg-white/5 text-[#f4f1e8] hover:bg-white/10"><Maximize2 className="size-4" /></Button>
             </div>
-            <p className="text-[10px] leading-relaxed text-[#6f6a5b]">Alpha · payroll preview only</p>
+            <p className="text-[11px] leading-relaxed text-[#6f6a5b]">Alpha · payroll preview only</p>
           </div>
         </aside>
 
@@ -549,7 +549,7 @@ export default function KioskPage() {
             </div>
             <div className="text-right">
               <p className="font-mono text-2xl font-semibold tabular">{timeLabel}</p>
-              <p className="text-[10px] text-muted">{dateLabel}</p>
+              <p className="text-[11px] text-muted">{dateLabel}</p>
             </div>
           </div>
 
@@ -715,7 +715,7 @@ function Metric({ value, label }: { value: number; label: string }) {
   return (
     <div className="rounded-xl border border-white/10 bg-white/[0.04] px-3 py-3">
       <p className="font-mono text-2xl font-semibold tabular leading-none">{value}</p>
-      <p className="mt-1.5 text-[10px] uppercase tracking-[0.12em] text-[#8e8878]">{label}</p>
+      <p className="mt-1.5 text-[11px] uppercase tracking-[0.12em] text-[#8e8878]">{label}</p>
     </div>
   );
 }
@@ -724,7 +724,7 @@ function StatusPill({ employee }: { employee: KioskEmployee }) {
   const label = employee.on_break ? "On break" : employee.clocked_in ? "Working" : "Off";
   return (
     <span className={cn(
-      "rounded-full px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.12em]",
+      "rounded-full px-2.5 py-1 text-[11px] font-semibold uppercase tracking-[0.12em]",
       employee.on_break ? "bg-[#f5e8c8] text-[#7a5a16]" : employee.clocked_in ? "bg-[#dcebdd] text-[#2f5a45]" : "bg-[#eeeae0] text-muted",
     )}>{label}</span>
   );
@@ -740,7 +740,7 @@ function EmployeePanel({ employee, tz, className }: { employee: KioskEmployee; t
         <div className="mt-4"><StatusPill employee={employee} /></div>
       </div>
       <div className="mt-8 border-t border-line pt-4">
-        <p className="text-[10px] uppercase tracking-[0.14em] text-muted">Latest punch</p>
+        <p className="text-[11px] uppercase tracking-[0.14em] text-muted">Latest punch</p>
         <p className="mt-1 text-sm text-ink">
           {employee.last_punch_at
             ? `${formatTime(employee.last_punch_at, tz)} · ${employee.on_break ? "on break" : employee.clocked_in ? "working" : "out"}`

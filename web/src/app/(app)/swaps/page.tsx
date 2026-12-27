@@ -33,9 +33,14 @@ export default function SwapsPage() {
     void load();
   }, [load]);
 
+  // A manager's queue starts with accepted swaps, which only they can finish.
+  const isOpen = useCallback(
+    (swap: ShiftSwap) => (isManager && swap.status === "accepted") || (swap.status === "open" && swap.offered_by?.id !== employee?.id),
+    [isManager, employee?.id],
+  );
   const filtered = useMemo(() => {
     if (tab === "open") {
-      return items.filter((swap) => swap.status === "open" && swap.offered_by?.id !== employee?.id);
+      return items.filter(isOpen).sort((a, b) => Number(b.status === "accepted") - Number(a.status === "accepted"));
     }
     if (tab === "mine") {
       return items.filter((swap) => swap.offered_by?.id === employee?.id || swap.accepted_by?.id === employee?.id);
@@ -44,7 +49,7 @@ export default function SwapsPage() {
       return items.filter((swap) => ["approved", "denied", "cancelled"].includes(swap.status));
     }
     return items;
-  }, [items, tab, employee?.id]);
+  }, [items, tab, employee?.id, isOpen]);
 
   async function accept(swap: ShiftSwap) {
     try {
@@ -80,7 +85,7 @@ export default function SwapsPage() {
         value={tab}
         onChange={setTab}
         tabs={[
-          { value: "open", label: "Open", count: items.filter((s) => s.status === "open" && s.offered_by?.id !== employee?.id).length },
+          { value: "open", label: "Open", count: items.filter(isOpen).length },
           { value: "mine", label: "Mine", count: items.filter((s) => s.offered_by?.id === employee?.id || s.accepted_by?.id === employee?.id).length },
           { value: "history", label: "History", count: items.filter((s) => ["approved", "denied", "cancelled"].includes(s.status)).length },
           ...(isManager ? [{ value: "all" as Tab, label: "All", count: items.length }] : []),
@@ -109,7 +114,7 @@ export default function SwapsPage() {
                       {swap.shift.position || "Shift"} · {formatDate(swap.shift.local_date || swap.shift.starts_at, "UTC")}
                     </p>
                     <Badge tone={swap.status === "approved" ? "success" : swap.status === "open" ? "warning" : swap.status === "accepted" ? "accent" : "neutral"}>
-                      {swap.status}
+                      {swap.status === "accepted" ? "needs approval" : swap.status}
                     </Badge>
                   </div>
                   <p className="mt-0.5 text-[11px] text-muted">

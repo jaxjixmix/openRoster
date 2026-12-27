@@ -54,6 +54,117 @@ function companyOf(app, auth) {
   return companies.length ? companies[0] : null
 }
 
+const DEMO_PASSWORD = "OpenRoster123!"
+
+function isDemoWorkspace(app) {
+  try { return !!app.findAuthRecordByEmail("users", "maya@harborhearth.co") } catch (err) { return false }
+}
+
+function companyToday(company) {
+  try {
+    return new DateTime().time().in(new Timezone(company.getString("timezone") || "UTC")).format("2006-01-02")
+  } catch (err) {
+    return new Date().toISOString().slice(0, 10)
+  }
+}
+
+function dayOf(record, field) {
+  return record.getString(field).slice(0, 10)
+}
+
+// Ends a leaver's access and hands their future work back, so nothing stays with someone who has gone.
+function releaseLeaver(app, employee) {
+  if (employee.getString("user")) {
+    const user = app.findRecordById("users", employee.getString("user"))
+    user.refreshTokenKey()
+    app.save(user)
+  }
+  const params = { id: employee.id, now: kioskTimestamp(), last: dayOf(employee, "termination_date") + " 23:59:59.999Z" }
+  // Shifts after the last day go too, even past ones: a shift without punches would be paid as worked.
+  const shifts = app.findRecordsByFilter("shifts", "employee = {:id} && (starts_at > {:now} || local_date > {:last})", "", 0, 0, params)
+  shifts.forEach((shift) => {
+    shift.set("employee", "")
+    app.save(shift)
+  })
+  app.findRecordsByFilter("shift_templates", "employee = {:id}", "", 0, 0, params).forEach((template) => {
+    template.set("employee", "")
+    app.save(template)
+  })
+  app.findRecordsByFilter("shift_swaps", "(offered_by = {:id} || accepted_by = {:id}) && (status = 'open' || status = 'accepted')", "", 0, 0, params).forEach((swap) => {
+    swap.set("status", "cancelled")
+    app.save(swap)
+  })
+  return shifts.length
+}
+
+// Writes the new rate to the history. The first change also stores the old rate as the starting row.
+function recordRate(app, original, employee, effectiveFrom, userId) {
+  const collection = app.findCollectionByNameOrId("pay_rates")
+  const put = (source, from) => {
+    let row
+    try {
+      row = app.findFirstRecordByFilter("pay_rates", "employee = {:id} && effective_from = {:from}", { id: employee.id, from: from + " 00:00:00.000Z" })
+    } catch (err) {
+      row = new Record(collection)
+      row.set("employee", employee.id)
+      row.set("effective_from", from + " 00:00:00.000Z")
+    }
+    row.set("pay_type", source.getString("pay_type"))
+    row.set("pay_rate", source.getFloat("pay_rate"))
+    row.set("created_by", userId)
+    app.save(row)
+  }
+  const rows = app.findRecordsByFilter("pay_rates", "employee = {:id}", "", 0, 0, { id: employee.id })
+  if (!rows.length) put(original, "1970-01-01")
+  // The rate on the profile is always the newest row, so a backdated change replaces later ones.
+  rows.forEach((row) => { if (dayOf(row, "effective_from") > effectiveFrom) app.delete(row) })
+  put(employee, effectiveFrom)
+}
+
+function rateHistory(app, companyId) {
+  const byEmployee = {}
+  app.findRecordsByFilter("pay_rates", "employee.company = {:company}", "effective_from", 0, 0, { company: companyId }).forEach((row) => {
+    const id = row.getString("employee")
+    if (!byEmployee[id]) byEmployee[id] = []
+    byEmployee[id].push(row)
+  })
+  return byEmployee
+}
+
+// rows are one person's history, oldest first. Without any, the profile rate has never changed.
+function rateOn(rows, employee, day) {
+  let source = (rows && rows[0]) || employee
+  ;(rows || []).forEach((row) => { if (dayOf(row, "effective_from") <= day) source = row })
+  return { rate: source.getFloat("pay_rate") || 0, salary: source.getString("pay_type") === "salary" }
+}
+
+// Splits a period into one line per rate. hoursByDay: { "YYYY-MM-DD": { regular, overtime, pto, holiday } }
+function payLines(rows, employee, hoursByDay, startDate, endDate) {
+  const lines = {}
+  const lastDay = dayOf(employee, "termination_date")
+  for (let day = startDate; day <= endDate; day = addDays(day, 1)) {
+    const pay = rateOn(rows, employee, day)
+    const key = (pay.salary ? "salary:" : "hourly:") + pay.rate
+    const line = lines[key] || (lines[key] = { rate: pay.rate, salary: pay.salary, days: 0, regular: 0, overtime: 0, pto: 0, holiday: 0 })
+    if (pay.salary) {
+      if (!lastDay || day <= lastDay) line.days++
+      continue
+    }
+    const worked = hoursByDay[day] || {}
+    ;["regular", "overtime", "pto", "holiday"].forEach((kind) => { line[kind] += worked[kind] || 0 })
+  }
+  return Object.keys(lines).map((key) => lines[key])
+}
+
+// Hours someone usually works on a holiday's weekday, from the four weeks before it.
+// hoursByDate holds those days; they must have worked at least half of those since they were hired.
+function usualHours(hoursByDate, date, hireDate) {
+  const days = [7, 14, 21, 28].map((back) => addDays(date, -back)).filter((day) => !hireDate || day >= hireDate)
+  const worked = days.map((day) => hoursByDate[day] || 0).filter((hours) => hours > 0)
+  if (!worked.length || worked.length * 2 < days.length) return 0
+  return round2(worked.reduce((sum, hours) => sum + hours, 0) / worked.length)
+}
+
 function approvedTimeOff(app, employeeId, startDate, endDate) {
   return app.findRecordsByFilter(
     "time_off_requests",
@@ -286,7 +397,7 @@ function kioskPinTakenByLegacy(app, companyId, pin, ignoreEmployeeId, pepper) {
   const params = { company: companyId }
   if (ignoreEmployeeId) params.ignore = ignoreEmployeeId
   let rows = []
-  try { rows = app.findRecordsByFilter("employees", filter, "", 500, 0, params) } catch (err) { rows = [] }
+  try { rows = app.findRecordsByFilter("employees", filter, "", 0, 0, params) } catch (err) { rows = [] }
   for (let i = 0; i < rows.length; i++) {
     if (kioskPinVerify(rows[i], pin, pepper).ok) return true
   }
@@ -473,6 +584,46 @@ function shiftDate(record) {
   return local ? String(local).slice(0, 10) : String(record.getString("starts_at")).slice(0, 10)
 }
 
+// Selects shifts by their local day. Rows without local_date fall back to the UTC start.
+function shiftDayFilter() {
+  return "((local_date >= {:start} && local_date < {:end}) || (local_date = '' && starts_at >= {:start} && starts_at < {:end}))"
+}
+
+// Days a leave request is charged to: its weekdays, or every day when it only covers a weekend.
+function leaveDays(startDate, endDate) {
+  const days = []
+  for (let day = startDate; day <= endDate; day = addDays(day, 1)) days.push(day)
+  const weekdays = days.filter((day) => [0, 6].indexOf(new Date(day + "T00:00:00Z").getUTCDay()) === -1)
+  return weekdays.length ? weekdays : days
+}
+
+// Paid leave hours per day inside a period, so leave across two weeks is not paid twice.
+function paidLeaveByDay(request, startDate, endDate) {
+  const byDay = {}
+  if (request.getString("type") === "unpaid") return byDay
+  const days = leaveDays(isoDate(request.getString("start_date")), isoDate(request.getString("end_date")))
+  days.forEach((day) => {
+    if (day >= startDate && day <= endDate) byDay[day] = (request.getFloat("hours") || 0) / days.length
+  })
+  return byDay
+}
+
+// weekday is the shift's local weekday; an end at or before the start runs past midnight.
+function availabilityCovers(windows, weekday, startMinutes, endMinutes) {
+  const covers = (day, from, to) => windows.some((window) => {
+    if (parseInt(window.getString("weekday"), 10) !== (day + 7) % 7) return false
+    const opens = minutesOfDay(window.getString("start_time"))
+    let closes = minutesOfDay(window.getString("end_time"))
+    if (closes <= opens) closes += 1440
+    return opens <= from && closes >= to
+  })
+  const overnight = endMinutes <= startMinutes
+  const end = overnight ? endMinutes + 1440 : endMinutes
+  if (covers(weekday, startMinutes, end) || covers(weekday - 1, startMinutes + 1440, end + 1440)) return true
+  // 23:59 is the latest a same-day window can close, so it counts as midnight.
+  return overnight && covers(weekday, startMinutes, 1439) && (endMinutes === 0 || covers(weekday + 1, 0, endMinutes))
+}
+
 function weekStartDate(dateStr, weekStartsOn) {
   const d = new Date(dateStr + "T00:00:00Z")
   const day = d.getUTCDay()
@@ -480,14 +631,11 @@ function weekStartDate(dateStr, weekStartsOn) {
   return new Date(d.getTime() - diff * MS_DAY).toISOString().slice(0, 10)
 }
 
-function weekKey(dateStr) {
-  const d = new Date(dateStr + "T00:00:00Z")
-  const day = d.getUTCDay()
-  const diff = (day + 6) % 7
-  return new Date(d.getTime() - diff * MS_DAY).toISOString().slice(0, 10)
+function weekKey(dateStr, weekStartsOn) {
+  return weekStartDate(dateStr, weekStartsOn === undefined ? 1 : weekStartsOn)
 }
 
-function computeTimesheetHours(byDayMinutes, dailyLimit, weeklyLimit) {
+function computeTimesheetHours(byDayMinutes, dailyLimit, weeklyLimit, weekStartsOn) {
   const daily = {}
   Object.keys(byDayMinutes).sort().forEach((day) => {
     const hours = round2(byDayMinutes[day] / 60)
@@ -497,11 +645,11 @@ function computeTimesheetHours(byDayMinutes, dailyLimit, weeklyLimit) {
 
   const weekTotals = {}
   Object.keys(daily).forEach((day) => {
-    const week = weekKey(day)
+    const week = weekKey(day, weekStartsOn)
     weekTotals[week] = round2((weekTotals[week] || 0) + daily[day].regular)
   })
   Object.keys(daily).forEach((day) => {
-    const week = weekKey(day)
+    const week = weekKey(day, weekStartsOn)
     if (weekTotals[week] > weeklyLimit) {
       const excess = round2(weekTotals[week] - weeklyLimit)
       const take = Math.min(excess, daily[day].regular)
@@ -526,7 +674,10 @@ function roundMinutes(minutes, step) {
   return Math.round(minutes / rounding) * rounding
 }
 
-function workedMinutesByDay(app, employeeId, startDate, endDate, roundingMinutes) {
+// Each clock-in/out pair counts on exactly one local day: the day of the shift it overlaps,
+// otherwise the day it started. `offsets` holds the local UTC offset (minutes) at the start of
+// each day from startDate. Punches a day either side are read so pairs crossing the edge close.
+function workedMinutesByDay(app, employeeId, startDate, endDate, roundingMinutes, offsets, shifts) {
   const punches = app.findRecordsByFilter(
     "punches",
     "employee = {:employee} && punched_at >= {:start} && punched_at < {:end}",
@@ -535,10 +686,23 @@ function workedMinutesByDay(app, employeeId, startDate, endDate, roundingMinutes
     0,
     {
       employee: employeeId,
-      start: startDate + " 00:00:00.000Z",
-      end: addDays(endDate, 1) + " 00:00:00.000Z",
+      start: addDays(startDate, -2) + " 00:00:00.000Z",
+      end: addDays(endDate, 3) + " 00:00:00.000Z",
     }
   )
+  const zone = Array.isArray(offsets) ? offsets : []
+  const startMs = Date.parse(startDate + "T00:00:00Z")
+  const localDay = (ts) => {
+    let index = Math.floor((ts + Number(zone[0] || 0) * 60000 - startMs) / MS_DAY)
+    const opens = (i) => startMs + i * MS_DAY - Number(zone[Math.max(0, Math.min(i, zone.length - 1))] || 0) * 60000
+    while (ts < opens(index)) index--
+    while (ts >= opens(index + 1)) index++
+    return addDays(startDate, index)
+  }
+  const dayOf = (from, to) => {
+    const shift = (shifts || []).find((row) => overlaps(from, to, toMs(row.getString("starts_at")), toMs(row.getString("ends_at"))))
+    return shift ? shiftDate(shift) : localDay(from)
+  }
   const byDay = {}
   let openAt = null
   let breakAt = null
@@ -558,9 +722,9 @@ function workedMinutesByDay(app, employeeId, startDate, endDate, roundingMinutes
         breakAt = null
       }
     } else if (type === "out" && openAt !== null) {
-      const key = new Date(openAt).toISOString().slice(0, 10)
+      const key = dayOf(openAt, ts)
       const worked = Math.max(0, (ts - openAt) / 60000 - breakMinutes)
-      byDay[key] = (byDay[key] || 0) + worked
+      if (key >= startDate && key <= endDate) byDay[key] = (byDay[key] || 0) + worked
       openAt = null
       breakAt = null
       breakMinutes = 0
@@ -573,26 +737,27 @@ function workedMinutesByDay(app, employeeId, startDate, endDate, roundingMinutes
 }
 
 function buildStub(company, employee, hours, rules, periodDays) {
-  const rate = employee.getFloat("pay_rate") || 0
-  const hourly = employee.getString("pay_type") !== "salary"
   const multiplier = company.getFloat("overtime_multiplier") || 1.5
-  const regularHours = hours.regular || 0
-  const overtimeHours = hours.overtime || 0
-  const ptoHours = hours.pto || 0
-  const totalHours = round2(regularHours + overtimeHours + ptoHours)
+  // One line per rate; without a rate change the whole period is one line at the profile rate.
+  const lines = hours.lines || [{
+    rate: employee.getFloat("pay_rate") || 0,
+    salary: employee.getString("pay_type") === "salary",
+    days: periodDays || 1,
+    regular: hours.regular, overtime: hours.overtime, pto: hours.pto, holiday: hours.holiday,
+  }]
+  const total = (value) => lines.reduce((sum, line) => sum + (value(line) || 0), 0)
+  const regularHours = total((line) => line.regular)
+  const overtimeHours = total((line) => line.overtime)
+  const ptoHours = total((line) => line.pto)
+  const holidayHours = total((line) => line.holiday)
+  const totalHours = round2(regularHours + overtimeHours + ptoHours + holidayHours)
 
-  let regularPay, overtimePay, ptoPay
-  if (hourly) {
-    regularPay = round2(regularHours * rate)
-    overtimePay = round2(overtimeHours * rate * multiplier)
-    ptoPay = round2(ptoHours * rate)
-  } else {
-    // shortcut: salary prorated by calendar days; move to a pay calendar for exact period splits
-    regularPay = round2((rate / 365) * (periodDays || 1))
-    overtimePay = 0
-    ptoPay = 0
-  }
-  const gross = round2(regularPay + overtimePay + ptoPay)
+  // shortcut: salary prorated by calendar days; move to a pay calendar for exact period splits
+  const regularPay = round2(total((line) => line.salary ? (line.rate / 365) * line.days : (line.regular || 0) * line.rate))
+  const overtimePay = round2(total((line) => line.salary ? 0 : (line.overtime || 0) * line.rate * multiplier))
+  const ptoPay = round2(total((line) => line.salary ? 0 : (line.pto || 0) * line.rate))
+  const holidayPay = round2(total((line) => line.salary ? 0 : (line.holiday || 0) * line.rate))
+  const gross = round2(regularPay + overtimePay + ptoPay + holidayPay)
 
   let taxes = 0
   let deductions = 0
@@ -634,9 +799,11 @@ function buildStub(company, employee, hours, rules, periodDays) {
     regular_hours: round2(regularHours),
     overtime_hours: round2(overtimeHours),
     pto_hours: round2(ptoHours),
+    holiday_hours: round2(holidayHours),
     regular_pay: regularPay,
     overtime_pay: overtimePay,
     pto_pay: ptoPay,
+    holiday_pay: holidayPay,
     gross_pay: gross,
     employee_taxes: taxes,
     employee_deductions: deductions,
@@ -684,6 +851,11 @@ function shiftAssignmentError(app, record, employeeId, ignoreId) {
   const employee = app.findRecordById("employees", employeeId)
   const company = app.findRecordById("companies", employee.getString("company"))
   const date = shiftDate(record)
+  // A past shift up to the last day can still be corrected for final pay.
+  const lastDay = dayOf(employee, "termination_date")
+  if (employee.getString("status") !== "active" && (lastDay ? date > lastDay : toMs(record.getString("starts_at")) > Date.now())) {
+    return "This person is no longer active, so they can't be given this shift."
+  }
   const certError = certificationError(app, employeeId, record.getString("position"))
   if (certError) return certError
 
@@ -703,11 +875,7 @@ function shiftAssignmentError(app, record, employeeId, ignoreId) {
       { employee: employeeId }
     )
     if (allWindows.length > 0) {
-      const dayWindows = allWindows.filter((window) => String(window.getString("weekday")) === weekday)
-      const covered = dayWindows.some((window) => {
-        return minutesOfDay(window.getString("start_time")) <= minutesOfDay(localStart) &&
-          minutesOfDay(window.getString("end_time")) >= minutesOfDay(localEnd)
-      })
+      const covered = availabilityCovers(allWindows, parseInt(weekday, 10), minutesOfDay(localStart), minutesOfDay(localEnd))
       if (!covered) return "The employee is not available for this shift window."
     }
   }
@@ -776,6 +944,32 @@ function generatePayPeriods(frequency, from, to, weekStartsOn, payOffset) {
   return periods
 }
 
+// True when creating the draft again would pay someone differently, e.g. hours approved since.
+function draftIsStale(app, auth, run) {
+  const now = payrollPayload(app, auth, { period_start: dayOf(run, "period_start"), period_end: dayOf(run, "period_end") }, false)
+  if (now.error) throw new BadRequestError(now.error)
+  const drafted = {}
+  app.findRecordsByFilter("pay_stubs", "pay_run = {:run}", "", 0, 0, { run: run.id }).forEach((stub) => {
+    drafted[stub.getString("employee")] = stub.getFloat("gross_pay") + "/" + stub.getFloat("net_pay")
+  })
+  return now.stubs.length !== Object.keys(drafted).length || now.stubs.some((stub) => drafted[stub.employee] !== stub.gross_pay + "/" + stub.net_pay)
+}
+
+// Hours approved after their pay run was approved would be locked as paid without being on a stub.
+function lateApprovalError(app, sheet) {
+  const employee = app.findRecordById("employees", sheet.getString("employee"))
+  const runs = app.findRecordsByFilter(
+    "pay_runs",
+    "company = {:company} && (status = 'approved' || status = 'paid') && period_start <= {:start} && period_end >= {:end}",
+    "",
+    1,
+    0,
+    { company: employee.getString("company"), start: sheet.getString("period_start"), end: sheet.getString("period_end") }
+  )
+  if (!runs.length) return ""
+  return "The pay run for this period is already " + runs[0].getString("status") + ". Void it, approve these hours, then create the run again so they are paid."
+}
+
 function payrollPayload(app, auth, body, commit) {
   const startDate = body.period_start
   const endDate = body.period_end
@@ -787,7 +981,7 @@ function payrollPayload(app, auth, body, commit) {
     "timesheets",
     "employee.company = {:company} && period_start >= {:start} && period_end <= {:end}",
     "employee",
-    1000,
+    0,
     0,
     {
       company: company.id,
@@ -797,37 +991,62 @@ function payrollPayload(app, auth, body, commit) {
   )
   const rules = app.findRecordsByFilter("pay_rules", "company = {:company} && active = true", "name", 200, 0, { company: company.id })
 
-  const periodDays = Math.max(1, Math.round((new Date(endDate + "T00:00:00Z") - new Date(startDate + "T00:00:00Z")) / 86400000) + 1)
-
   const stubs = []
   let totalGross = 0
   let totalTax = 0
   let totalDeductions = 0
   let totalNet = 0
 
-  const sheetByEmployee = {}
+  // A pay period can hold several weekly timesheets per person.
+  const kinds = ["regular", "overtime", "pto", "holiday"]
+  const hoursByEmployee = {}
+  const addHours = (employeeId, day, record, sign) => {
+    const byDay = hoursByEmployee[employeeId]
+    const hours = byDay[day] || (byDay[day] = {})
+    kinds.forEach((kind) => { hours[kind] = (hours[kind] || 0) + sign * record.getFloat(kind + "_hours") })
+  }
+  const approvedSheets = {}
   sheets.forEach((sheet) => {
     if (sheet.getString("status") !== "approved") return
-    sheetByEmployee[sheet.getString("employee")] = sheet
+    const id = sheet.getString("employee")
+    approvedSheets[sheet.id] = sheet
+    if (!hoursByEmployee[id]) hoursByEmployee[id] = {}
+    // The sheet total is what was approved. Its days below only move those hours to the right date.
+    addHours(id, dayOf(sheet, "period_start"), sheet, 1)
+  })
+  const entries = Object.keys(approvedSheets).length ? app.findRecordsByFilter(
+    "timesheet_entries",
+    "employee.company = {:company} && timesheet.status = 'approved' && date >= {:start} && date <= {:end}",
+    "",
+    0,
+    0,
+    { company: company.id, start: startDate + " 00:00:00.000Z", end: endDate + " 23:59:59.999Z" }
+  ) : []
+  entries.forEach((entry) => {
+    const sheet = approvedSheets[entry.getString("timesheet")]
+    if (!sheet) return
+    const id = sheet.getString("employee")
+    addHours(id, dayOf(sheet, "period_start"), entry, -1)
+    addHours(id, dayOf(entry, "date"), entry, 1)
   })
 
   const employees = app.findRecordsByFilter(
     "employees",
-    "company = {:company} && status = 'active'",
+    "company = {:company} && (status = 'active' || termination_date >= {:start})",
     "first_name",
-    500,
     0,
-    { company: company.id }
+    0,
+    { company: company.id, start: startDate + " 00:00:00.000Z" }
   )
-  employees.forEach((employee) => {
-    const sheet = sheetByEmployee[employee.id]
-    const salaried = employee.getString("pay_type") === "salary"
-    if (!sheet && !salaried) return
-    const stub = buildStub(company, employee, {
-      regular: sheet ? sheet.getFloat("regular_hours") : 0,
-      overtime: sheet ? sheet.getFloat("overtime_hours") : 0,
-      pto: sheet ? sheet.getFloat("pto_hours") : 0,
-    }, rules, periodDays)
+  // Approved hours are always paid, whatever happened to the person since.
+  const listed = {}
+  employees.forEach((employee) => { listed[employee.id] = true })
+  const others = Object.keys(hoursByEmployee).filter((id) => !listed[id]).map((id) => app.findRecordById("employees", id))
+  const rates = rateHistory(app, company.id)
+  employees.concat(others).forEach((employee) => {
+    const lines = payLines(rates[employee.id], employee, hoursByEmployee[employee.id] || {}, startDate, endDate)
+    if (!hoursByEmployee[employee.id] && !lines.some((line) => line.days > 0)) return
+    const stub = buildStub(company, employee, { lines: lines }, rules)
     stubs.push(stub)
     totalGross = round2(totalGross + stub.gross_pay)
     totalTax = round2(totalTax + stub.employee_taxes)
@@ -871,7 +1090,7 @@ function payrollPayload(app, auth, body, commit) {
       runRecord.set("created_by", auth.id)
       txApp.save(runRecord)
 
-      const oldStubs = txApp.findRecordsByFilter("pay_stubs", "pay_run = {:run}", "", 1000, 0, { run: runRecord.id })
+      const oldStubs = txApp.findRecordsByFilter("pay_stubs", "pay_run = {:run}", "", 0, 0, { run: runRecord.id })
       oldStubs.forEach((stub) => txApp.delete(stub))
 
       stubs.forEach((data) => {
@@ -907,6 +1126,19 @@ function payrollPayload(app, auth, body, commit) {
   }
 }
 
+// The ledger is the balance, so a balance typed on a profile is also written there.
+function addPtoEntry(app, employee, type, hours, note, userId) {
+  const entry = new Record(app.findCollectionByNameOrId("pto_entries"))
+  entry.set("company", employee.getString("company"))
+  entry.set("employee", employee.id)
+  entry.set("date", companyToday(app.findRecordById("companies", employee.getString("company"))) + " 00:00:00.000Z")
+  entry.set("type", type)
+  entry.set("hours", hours)
+  entry.set("note", note)
+  if (userId) entry.set("created_by", userId)
+  app.save(entry)
+}
+
 function syncPtoBalance(app, employeeId) {
   const entries = app.findRecordsByFilter("pto_entries", "employee = {:employee}", "", 10000, 0, { employee: employeeId })
   const balance = round2(entries.reduce((sum, entry) => sum + (entry.getFloat("hours") || 0), 0))
@@ -918,6 +1150,7 @@ function syncPtoBalance(app, employeeId) {
 
 function applyPtoUsage(app, request) {
   if (!request || request.getString("status") !== "approved") return
+  if (request.getString("type") === "unpaid") return removePtoUsage(app, request.id, request.getString("employee"))
   const employeeId = request.getString("employee")
   if (!employeeId) return
   let employee
@@ -951,15 +1184,16 @@ function removePtoUsage(app, requestId, employeeId) {
 function accruePto(app, employee, amount, periodStart, periodEnd, createdBy) {
   const hours = round2(amount || 0)
   if (hours <= 0) return
+  let entry
   try {
-    app.findFirstRecordByFilter(
+    entry = app.findFirstRecordByFilter(
       "pto_entries",
       "employee = {:employee} && period_start = {:start} && type = 'accrual'",
       { employee: employee.id, start: periodStart + " 00:00:00.000Z" }
     )
-    return
-  } catch (err) {}
-  const entry = new Record(app.findCollectionByNameOrId("pto_entries"))
+  } catch (err) {
+    entry = new Record(app.findCollectionByNameOrId("pto_entries"))
+  }
   entry.set("company", employee.getString("company"))
   entry.set("employee", employee.id)
   entry.set("date", periodEnd + " 00:00:00.000Z")
@@ -1025,7 +1259,7 @@ function runExpiryReminders(app) {
     "employee_certifications",
     "expires_at >= {:today} && expires_at <= {:threshold}",
     "expires_at",
-    1000,
+    0,
     0,
     { today: today + " 00:00:00.000Z", threshold: threshold + " 23:59:59.999Z" }
   )
@@ -1046,7 +1280,7 @@ function runExpiryReminders(app) {
     "documents",
     "expires_at >= {:today} && expires_at <= {:threshold}",
     "expires_at",
-    1000,
+    0,
     0,
     { today: today + " 00:00:00.000Z", threshold: threshold + " 23:59:59.999Z" }
   )
@@ -1080,6 +1314,8 @@ function notify(app, userId, type, title, body, link) {
   if (!userId) return
   let user = null
   try { user = app.findRecordById("users", userId) } catch (err) { return }
+  const profile = employeeForUser(app, userId)
+  if (profile && profile.getString("status") === "archived") return
   const prefs = notificationPrefs(user)
 
   if (prefs.in_app) {
@@ -1143,12 +1379,12 @@ function notifyOnce(app, userId, type, title, body, link) {
 }
 
 function notifyManagersOnce(app, type, title, body, link) {
-  const users = app.findRecordsByFilter("users", "role = 'admin' || role = 'manager'", "name", 100, 0)
+  const users = app.findRecordsByFilter("users", "role = 'admin' || role = 'manager'", "name", 0, 0)
   users.forEach((user) => notifyOnce(app, user.id, type, title, body, link))
 }
 
 function notifyManagers(app, type, title, body, link) {
-  const users = app.findRecordsByFilter("users", "role = 'admin' || role = 'manager'", "name", 100, 0)
+  const users = app.findRecordsByFilter("users", "role = 'admin' || role = 'manager'", "name", 0, 0)
   users.forEach((user) => notify(app, user.id, type, title, body, link))
 }
 
@@ -1248,10 +1484,24 @@ module.exports = {
   shiftAssignmentError: shiftAssignmentError,
   weekStartDate: weekStartDate,
   weekKey: weekKey,
+  shiftDayFilter: shiftDayFilter,
+  paidLeaveByDay: paidLeaveByDay,
+  DEMO_PASSWORD: DEMO_PASSWORD,
+  isDemoWorkspace: isDemoWorkspace,
+  companyToday: companyToday,
+  dayOf: dayOf,
+  releaseLeaver: releaseLeaver,
+  recordRate: recordRate,
+  rateHistory: rateHistory,
+  rateOn: rateOn,
+  payLines: payLines,
+  usualHours: usualHours,
+  availabilityCovers: availabilityCovers,
   computeTimesheetHours: computeTimesheetHours,
   workedMinutesByDay: workedMinutesByDay,
   roundMinutes: roundMinutes,
   buildStub: buildStub,
+  addPtoEntry: addPtoEntry,
   syncPtoBalance: syncPtoBalance,
   applyPtoUsage: applyPtoUsage,
   removePtoUsage: removePtoUsage,
@@ -1270,5 +1520,7 @@ module.exports = {
   sameFields: sameFields,
   generatePayPeriods: generatePayPeriods,
   payrollPayload: payrollPayload,
+  draftIsStale: draftIsStale,
+  lateApprovalError: lateApprovalError,
   audit: audit,
 }

@@ -105,7 +105,7 @@ export function NotificationBell({ dark = false }: { dark?: boolean }) {
       >
         <Bell className="size-4" />
         {unread > 0 && (
-          <span className="absolute -right-0.5 -top-0.5 flex min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[8px] font-semibold leading-4 text-white">
+          <span className="absolute -right-0.5 -top-0.5 flex min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[11px] font-semibold leading-4 text-white">
             {unread > 99 ? "99+" : unread}
           </span>
         )}
@@ -143,7 +143,7 @@ export function NotificationBell({ dark = false }: { dark?: boolean }) {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
                       <p className="truncate text-xs font-semibold">{item.title}</p>
-                      <span className="shrink-0 text-[9px] text-muted">{formatDateTime(item.created, tz)}</span>
+                      <span className="shrink-0 text-[11px] text-muted">{formatDateTime(item.created, tz)}</span>
                     </div>
                     {item.body && <p className="mt-0.5 text-[11px] leading-relaxed text-muted">{item.body}</p>}
                   </div>
@@ -154,12 +154,12 @@ export function NotificationBell({ dark = false }: { dark?: boolean }) {
 
           <div className="rounded-xl border border-line bg-[#f7f4ec] p-4">
             <p className="text-xs font-semibold">Preferences</p>
-            <p className="mt-0.5 text-[10px] text-muted">Email requires PocketBase mail settings to be configured.</p>
+            <p className="mt-0.5 text-[11px] text-muted">Email requires PocketBase mail settings to be configured.</p>
             <div className="mt-3 flex flex-col gap-2">
               <Toggle checked={prefs.in_app} onChange={(value) => void savePrefs({ ...prefs, in_app: value })} label="In-app notifications" />
               <Toggle checked={prefs.email} onChange={(value) => void savePrefs({ ...prefs, email: value })} label="Email notifications" />
             </div>
-            {savingPrefs && <p className="mt-2 text-[10px] text-muted">Saving…</p>}
+            {savingPrefs && <p className="mt-2 text-[11px] text-muted">Saving…</p>}
           </div>
         </div>
       </Modal>

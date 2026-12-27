@@ -80,7 +80,7 @@ export default function LoginPage() {
             <span className="rounded-[2px] bg-[#14140f]" />
           </span>
           <span className="text-sm font-semibold tracking-tight">OpenRoster</span>
-          <span className="ml-auto rounded-full border border-white/15 px-2.5 py-1 text-[10px] uppercase tracking-[0.14em] text-[#b9b3a3]">
+          <span className="ml-auto rounded-full border border-white/15 px-2.5 py-1 text-[11px] uppercase tracking-[0.14em] text-[#b9b3a3]">
             Self-hosted · Alpha
           </span>
         </div>
@@ -115,7 +115,7 @@ export default function LoginPage() {
           </div>
         </div>
 
-        <p className="relative text-[10px] text-[#736e5f]">
+        <p className="relative text-[11px] text-[#736e5f]">
           PocketBase + Next.js · AGPL-friendly original code · Demo data included
         </p>
       </div>
@@ -192,7 +192,7 @@ export default function LoginPage() {
             <>
           <div className="my-7 flex items-center gap-3">
             <span className="h-px flex-1 bg-line" />
-            <span className="text-[10px] uppercase tracking-[0.14em] text-muted">Demo accounts</span>
+            <span className="text-[11px] uppercase tracking-[0.14em] text-muted">Demo accounts</span>
             <span className="h-px flex-1 bg-line" />
           </div>
 
@@ -210,18 +210,18 @@ export default function LoginPage() {
               >
                 <div>
                   <p className="text-xs font-semibold">{demo.label}</p>
-                  <p className="text-[10px] text-muted">{demo.email}</p>
+                  <p className="text-[11px] text-muted">{demo.email}</p>
                 </div>
-                <span className="text-[10px] text-muted">{demo.role}</span>
+                <span className="text-[11px] text-muted">{demo.role}</span>
               </button>
             ))}
           </div>
-          <p className="mt-4 text-center text-[10px] text-muted">
+          <p className="mt-4 text-center text-[11px] text-muted">
             Password for all demo accounts: <span className="font-mono">OpenRoster123!</span>
           </p>
             </>
           )}
-          <p className="mt-8 text-center text-[10px] leading-relaxed text-muted">
+          <p className="mt-8 text-center text-[11px] leading-relaxed text-muted">
             Alpha software. Not tax-compliant. Do not use for real payroll.
           </p>
         </div>

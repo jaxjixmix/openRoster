@@ -18,7 +18,7 @@ export function A11yLabeler() {
         if (label.querySelector("input, select, textarea")) return;
         const parent = label.parentElement;
         if (!parent) return;
-        const control = parent.querySelector<HTMLElement>("input:not([type=hidden]), select, textarea");
+        const control = parent.querySelector<HTMLElement>("input:not([type=hidden]), button[role=combobox], textarea");
         if (!control) return;
         if (!control.id) control.id = `or-field-${++counter}`;
         label.htmlFor = control.id;

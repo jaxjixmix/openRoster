@@ -34,7 +34,7 @@ import {
   unlockKioskLock,
 } from "@/lib/data";
 import type { Certification, Department, Holiday, KioskDevice, Location, PayRule, Position, User } from "@/lib/types";
-import { formatDate, toDate } from "@/lib/dates";
+import { formatDate, timezones, toDate } from "@/lib/dates";
 import { roleLabel, titleCase } from "@/lib/format";
 import { downloadCsv } from "@/lib/csv";
 import { useMoney } from "@/lib/currency";
@@ -331,8 +331,8 @@ export default function SettingsPage() {
                   <div>
                     <Label>Timezone</Label>
                     <Select value={companyForm.timezone} onChange={(e) => setCompanyForm({ ...companyForm, timezone: e.target.value })}>
-                      {["America/Los_Angeles", "America/Denver", "America/Chicago", "America/New_York", "Europe/London", "Europe/Berlin", "Asia/Singapore", "Australia/Sydney"].map((tz) => (
-                        <option key={tz} value={tz}>{tz.replace("_", " ")}</option>
+                      {timezones(companyForm.timezone).map((tz) => (
+                        <option key={tz} value={tz}>{tz.replaceAll("_", " ")}</option>
                       ))}
                     </Select>
                   </div>
@@ -466,7 +466,7 @@ export default function SettingsPage() {
                     <div key={device.id} className="flex items-center justify-between gap-3 px-3 py-2.5">
                       <div>
                         <p className="text-xs font-medium">{device.name}</p>
-                        <p className="text-[10px] text-muted">
+                        <p className="text-[11px] text-muted">
                           {device.location_name || "Location"} · {device.last_seen ? `last seen ${new Date(device.last_seen).toLocaleString(company.locale || "en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : "never paired"}
                         </p>
                       </div>
@@ -572,7 +572,7 @@ export default function SettingsPage() {
         {tab === "holidays" && (
           <EntityList
             title="Holidays"
-            description="Paid dates to keep in mind while scheduling."
+            description="Full-time and part-time hourly staff who usually work that weekday are paid their usual hours, unless they work or are on leave."
             icon={<CalendarDays className="size-4" />}
             onAdd={() => setHolidayModal("new")}
             rows={holidays.map((h) => ({
@@ -597,7 +597,7 @@ export default function SettingsPage() {
                 <div key={member.id} className="flex flex-col gap-2 px-5 py-3 sm:flex-row sm:items-center">
                   <div className="flex-1">
                     <p className="text-xs font-semibold">{member.name || member.email}</p>
-                    <p className="text-[10px] text-muted">{member.email}</p>
+                    <p className="text-[11px] text-muted">{member.email}</p>
                   </div>
                   <Badge tone={member.role === "admin" ? "dark" : member.role === "manager" ? "sage" : "neutral"}>{roleLabel(member.role)}</Badge>
                   <Select value={member.role} onChange={(e) => changeRole(member, e.target.value)} className="h-8 w-40 text-xs" disabled={member.id === user?.id}>
@@ -648,11 +648,11 @@ export default function SettingsPage() {
                     <span className="rounded-md bg-[#eeeae0] p-1.5 text-muted"><ShieldCheck className="size-3" /></span>
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-xs font-medium">{record.summary || record.action}</p>
-                      <p className="text-[10px] text-muted">
+                      <p className="text-[11px] text-muted">
                         {record.expand?.actor?.name || "System"} · {record.collection || "—"}
                       </p>
                     </div>
-                    <span className="text-[10px] text-muted">{record.at ? toDate(record.at).toLocaleString(company.locale || "en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : ""}</span>
+                    <span className="text-[11px] text-muted">{record.at ? toDate(record.at).toLocaleString(company.locale || "en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : ""}</span>
                   </div>
                 );
               })}
@@ -748,7 +748,7 @@ function EntityList({
         {canEdit ? (
           <Button size="sm" onClick={onAdd}><Plus className="size-3.5" /> Add</Button>
         ) : (
-          <span className="text-[10px] text-muted">Admin only</span>
+          <span className="text-[11px] text-muted">Admin only</span>
         )}
       </div>
       {rows.length === 0 ? (
@@ -759,7 +759,7 @@ function EntityList({
             <div key={row.id} className="flex items-center gap-3 px-5 py-3">
               <div className="min-w-0 flex-1">
                 <p className="truncate text-xs font-semibold">{row.primary}</p>
-                <p className="truncate text-[10px] text-muted">{row.secondary}</p>
+                <p className="truncate text-[11px] text-muted">{row.secondary}</p>
               </div>
               {row.meta}
               {canEdit && (
@@ -813,7 +813,7 @@ function LocationModal({ record, companyId, onClose, onSaved }: { record: Locati
           <div>
             <Label>Timezone</Label>
             <Select value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })}>
-              {["America/Los_Angeles", "America/Denver", "America/Chicago", "America/New_York", "Europe/London", "Asia/Singapore", "Australia/Sydney"].map((tz) => <option key={tz} value={tz}>{tz}</option>)}
+              {timezones(form.timezone).map((tz) => <option key={tz} value={tz}>{tz.replaceAll("_", " ")}</option>)}
             </Select>
           </div>
           <div><Label>Geofence (m)</Label><Input type="number" value={form.geofence_meters} onChange={(e) => setForm({ ...form, geofence_meters: e.target.value })} /></div>
@@ -994,6 +994,7 @@ function HolidayModal({ record, companyId, onClose, onSaved }: { record: Holiday
         <div><Label>Name</Label><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
         <div><Label>Date</Label><Input type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} /></div>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.paid} onChange={(e) => setForm({ ...form, paid: e.target.checked })} /> Paid holiday</label>
+        <p className="text-[11px] text-muted">Generate timesheets again if you change a holiday in a week that isn&apos;t approved yet.</p>
       </div>
     </Modal>
   );
