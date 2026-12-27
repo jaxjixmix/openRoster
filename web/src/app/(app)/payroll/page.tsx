@@ -105,6 +105,7 @@ export default function PayrollPage() {
         getTimesheets({
           periodStart: `${periodStart} 00:00:00.000Z`,
           periodEnd: `${periodEnd} 23:59:59.999Z`,
+          partial: true,
         }),
       ]);
       setEmployees(emps);
@@ -133,6 +134,8 @@ export default function PayrollPage() {
 
   const approvedCount = sheets.filter((s) => s.status === "approved" || s.status === "paid").length;
   const pendingCount = sheets.filter((s) => s.status !== "approved" && s.status !== "paid").length;
+  const lastWeekEnd = addDaysStr(weekStart(periodEnd, Number(company?.week_start ?? "1")), 6);
+  const lastWeekOpen = lastWeekEnd > periodEnd && lastWeekEnd >= today;
   const selectedPeriod = periods.find((period) => period.id === selectedPeriodId);
 
   async function generatePeriods() {
@@ -352,6 +355,11 @@ export default function PayrollPage() {
                 </span>
               )}
             </div>
+            {lastWeekOpen && (
+              <p className="border-b border-line px-5 py-3 text-xs text-[#82621c]">
+                The last week of this period runs until {monthDay(lastWeekEnd)}. Approve its timesheets before you approve the pay run, or its hours up to {monthDay(periodEnd)} will be missing.
+              </p>
+            )}
 
             {!preview?.stubs.length ? (
               <div className="p-6">

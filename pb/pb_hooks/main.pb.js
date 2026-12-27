@@ -976,19 +976,10 @@ routerAdd("POST", "/api/openroster/payroll/status", (e) => {
       if (from !== "approved") throw new BadRequestError("Only approved pay runs can be marked paid.")
       run.set("status", "paid")
       txApp.save(run)
-      const sheets = txApp.findRecordsByFilter(
-        "timesheets",
-        "employee.company = {:company} && period_start >= {:start} && period_end <= {:end} && status = 'approved'",
-        "",
-        0,
-        0,
-        {
-          company: run.getString("company"),
-          start: run.getString("period_start"),
-          end: run.getString("period_end"),
-        }
-      )
+      const sheets = h.sheetsTouching(txApp, run.getString("company"), h.dayOf(run, "period_start"), h.dayOf(run, "period_end"), "approved")
+      const paidRuns = txApp.findRecordsByFilter("pay_runs", "company = {:company} && status = 'paid'", "", 0, 0, { company: run.getString("company") })
       sheets.forEach((sheet) => {
+        if (!h.fullyPaid(sheet, paidRuns)) return
         sheet.set("status", "paid")
         txApp.save(sheet)
         paidSheets++
@@ -1014,18 +1005,7 @@ routerAdd("POST", "/api/openroster/payroll/status", (e) => {
 
     // Full reversal for paid runs: stubs and pay history stay, but the era reopens.
     if (from === "paid") {
-      const paidSheets = txApp.findRecordsByFilter(
-        "timesheets",
-        "employee.company = {:company} && period_start >= {:start} && period_end <= {:end} && status = 'paid'",
-        "",
-        0,
-        0,
-        {
-          company: run.getString("company"),
-          start: run.getString("period_start"),
-          end: run.getString("period_end"),
-        }
-      )
+      const paidSheets = h.sheetsTouching(txApp, run.getString("company"), h.dayOf(run, "period_start"), h.dayOf(run, "period_end"), "paid")
       paidSheets.forEach((sheet) => {
         sheet.set("status", "approved")
         txApp.save(sheet)

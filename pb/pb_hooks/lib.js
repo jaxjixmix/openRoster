@@ -955,12 +955,33 @@ function draftIsStale(app, auth, run) {
   return now.stubs.length !== Object.keys(drafted).length || now.stubs.some((stub) => drafted[stub.employee] !== stub.gross_pay + "/" + stub.net_pay)
 }
 
+// Weekly timesheets with at least one day in the period. A week can touch two monthly periods.
+function sheetsTouching(app, companyId, startDate, endDate, status) {
+  return app.findRecordsByFilter(
+    "timesheets",
+    "employee.company = {:company} && period_start <= {:end} && period_end >= {:start} && status = {:status}",
+    "employee",
+    0,
+    0,
+    { company: companyId, start: startDate + " 00:00:00.000Z", end: endDate + " 23:59:59.999Z", status: status }
+  )
+}
+
+// A split week is settled only once paid runs cover all of its days.
+function fullyPaid(sheet, paidRuns) {
+  const end = dayOf(sheet, "period_end")
+  for (let day = dayOf(sheet, "period_start"); day <= end; day = addDays(day, 1)) {
+    if (!paidRuns.some((run) => dayOf(run, "period_start") <= day && dayOf(run, "period_end") >= day)) return false
+  }
+  return true
+}
+
 // Hours approved after their pay run was approved would be locked as paid without being on a stub.
 function lateApprovalError(app, sheet) {
   const employee = app.findRecordById("employees", sheet.getString("employee"))
   const runs = app.findRecordsByFilter(
     "pay_runs",
-    "company = {:company} && (status = 'approved' || status = 'paid') && period_start <= {:start} && period_end >= {:end}",
+    "company = {:company} && (status = 'approved' || status = 'paid') && period_start <= {:end} && period_end >= {:start}",
     "",
     1,
     0,
@@ -977,18 +998,7 @@ function payrollPayload(app, auth, body, commit) {
   const company = companyOf(app, auth)
   if (!company) return { error: "Company not configured." }
 
-  const sheets = app.findRecordsByFilter(
-    "timesheets",
-    "employee.company = {:company} && period_start >= {:start} && period_end <= {:end}",
-    "employee",
-    0,
-    0,
-    {
-      company: company.id,
-      start: startDate + " 00:00:00.000Z",
-      end: endDate + " 23:59:59.999Z",
-    }
-  )
+  const sheets = sheetsTouching(app, company.id, startDate, endDate, "approved")
   const rules = app.findRecordsByFilter("pay_rules", "company = {:company} && active = true", "name", 200, 0, { company: company.id })
 
   const stubs = []
@@ -1007,16 +1017,16 @@ function payrollPayload(app, auth, body, commit) {
   }
   const approvedSheets = {}
   sheets.forEach((sheet) => {
-    if (sheet.getString("status") !== "approved") return
     const id = sheet.getString("employee")
     approvedSheets[sheet.id] = sheet
     if (!hoursByEmployee[id]) hoursByEmployee[id] = {}
-    // The sheet total is what was approved. Its days below only move those hours to the right date.
+    // The sheet total is what was approved. Its days below only move those hours to the right date,
+    // and payLines then drops the days of a split week that belong to the next or previous period.
     addHours(id, dayOf(sheet, "period_start"), sheet, 1)
   })
   const entries = Object.keys(approvedSheets).length ? app.findRecordsByFilter(
     "timesheet_entries",
-    "employee.company = {:company} && timesheet.status = 'approved' && date >= {:start} && date <= {:end}",
+    "employee.company = {:company} && timesheet.status = 'approved' && timesheet.period_start <= {:end} && timesheet.period_end >= {:start}",
     "",
     0,
     0,
@@ -1045,7 +1055,7 @@ function payrollPayload(app, auth, body, commit) {
   const rates = rateHistory(app, company.id)
   employees.concat(others).forEach((employee) => {
     const lines = payLines(rates[employee.id], employee, hoursByEmployee[employee.id] || {}, startDate, endDate)
-    if (!hoursByEmployee[employee.id] && !lines.some((line) => line.days > 0)) return
+    if (!lines.some((line) => line.days > 0 || round2(line.regular + line.overtime + line.pto + line.holiday) > 0)) return
     const stub = buildStub(company, employee, { lines: lines }, rules)
     stubs.push(stub)
     totalGross = round2(totalGross + stub.gross_pay)
@@ -1522,5 +1532,7 @@ module.exports = {
   payrollPayload: payrollPayload,
   draftIsStale: draftIsStale,
   lateApprovalError: lateApprovalError,
+  sheetsTouching: sheetsTouching,
+  fullyPaid: fullyPaid,
   audit: audit,
 }

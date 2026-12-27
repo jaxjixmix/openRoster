@@ -32,7 +32,11 @@ Companies can set `punch_rounding_minutes` (0 disables it). Daily worked minutes
 
 Approving a draft run recalculates it first. If hours or pay changed since, the draft has to be created again. Once a run is approved or paid, timesheets in its period can't be approved: void the run, approve them and create it again.
 
-Known gap: payroll only includes weekly timesheets that sit fully inside the pay period, so with monthly or semimonthly pay a week that crosses the boundary is left out of both periods.
+## Weeks split between two pay periods
+
+Timesheets are weekly, but monthly and semimonthly periods can start or end midweek. Each pay run pays only the days inside its period; overtime is worked out over the whole week and paid on the day it falls. The timesheet is marked paid once paid runs cover all of its days.
+
+Approve the last week's timesheets before approving the run, even when that week ends after the period. Hours without a daily breakdown count on the first day of their week.
 
 ## PTO ledger
 
